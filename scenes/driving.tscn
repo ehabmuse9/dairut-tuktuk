@@ -1,9 +1,13 @@
-[gd_scene load_steps=21 format=3]
+[gd_scene load_steps=44 format=3]
 
 [ext_resource type="Script" path="res://scripts/driving_world.gd" id="1_world"]
 [ext_resource type="Script" path="res://scripts/chase_camera.gd" id="2_cam"]
 [ext_resource type="Script" path="res://scripts/touch_control_button.gd" id="3_btn"]
 [ext_resource type="PackedScene" path="res://scenes/tuktuk.tscn" id="4_tuktuk"]
+[ext_resource type="Script" path="res://scripts/ride_manager.gd" id="5_ride_mgr"]
+[ext_resource type="Script" path="res://scripts/ride_ui.gd" id="6_ride_ui"]
+[ext_resource type="Script" path="res://scripts/touch_action_button.gd" id="7_action_btn"]
+[ext_resource type="FontFile" path="res://assets/fonts/Tajawal-Regular.ttf" id="8_font_tajawal"]
 
 [sub_resource type="Environment" id="Env_day"]
 background_mode = 1
@@ -71,6 +75,144 @@ size = Vector3(320, 0.04, 600)
 
 [sub_resource type="BoxShape3D" id="Shape_ground"]
 size = Vector3(320, 0.4, 600)
+
+[sub_resource type="StandardMaterial3D" id="Mat_passenger_torso"]
+albedo_color = Color(0.84, 0.22, 0.24, 1)
+roughness = 0.75
+
+[sub_resource type="StandardMaterial3D" id="Mat_passenger_skin"]
+albedo_color = Color(0.84, 0.66, 0.5, 1)
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Mat_passenger_legs"]
+albedo_color = Color(0.14, 0.16, 0.21, 1)
+roughness = 0.9
+
+[sub_resource type="StandardMaterial3D" id="Mat_passenger_ring"]
+transparency = 1
+cull_mode = 2
+shading_mode = 0
+albedo_color = Color(1, 0.78, 0.16, 0.65)
+
+[sub_resource type="CapsuleMesh" id="Mesh_passenger_torso"]
+material = SubResource("Mat_passenger_torso")
+radius = 0.24
+height = 0.85
+
+[sub_resource type="SphereMesh" id="Mesh_passenger_head"]
+material = SubResource("Mat_passenger_skin")
+radius = 0.18
+height = 0.36
+
+[sub_resource type="BoxMesh" id="Mesh_passenger_legs"]
+material = SubResource("Mat_passenger_legs")
+size = Vector3(0.38, 0.65, 0.22)
+
+[sub_resource type="CylinderMesh" id="Mesh_passenger_ring"]
+material = SubResource("Mat_passenger_ring")
+top_radius = 1.15
+bottom_radius = 1.15
+height = 0.04
+radial_segments = 24
+
+[sub_resource type="StandardMaterial3D" id="Mat_dropoff_pad"]
+transparency = 1
+shading_mode = 0
+albedo_color = Color(0.12, 0.92, 0.45, 0.36)
+
+[sub_resource type="StandardMaterial3D" id="Mat_dropoff_beacon"]
+transparency = 1
+cull_mode = 2
+shading_mode = 0
+albedo_color = Color(0.15, 0.95, 0.5, 0.22)
+
+[sub_resource type="StandardMaterial3D" id="Mat_dropoff_ring"]
+transparency = 1
+cull_mode = 2
+shading_mode = 0
+albedo_color = Color(0.55, 1, 0.64, 0.55)
+
+[sub_resource type="BoxMesh" id="Mesh_dropoff_pad"]
+material = SubResource("Mat_dropoff_pad")
+size = Vector3(9, 0.04, 10)
+
+[sub_resource type="CylinderMesh" id="Mesh_dropoff_beacon"]
+material = SubResource("Mat_dropoff_beacon")
+top_radius = 0.9
+bottom_radius = 0.9
+height = 7.0
+radial_segments = 24
+
+[sub_resource type="CylinderMesh" id="Mesh_dropoff_ring"]
+material = SubResource("Mat_dropoff_ring")
+top_radius = 1.6
+bottom_radius = 1.6
+height = 0.12
+radial_segments = 24
+
+[sub_resource type="StyleBoxFlat" id="Style_ride_card"]
+content_margin_left = 24.0
+content_margin_top = 24.0
+content_margin_right = 24.0
+content_margin_bottom = 24.0
+bg_color = Color(0.1, 0.13, 0.18, 0.94)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.9, 0.72, 0.28, 0.85)
+corner_radius_top_left = 18
+corner_radius_top_right = 18
+corner_radius_bottom_right = 18
+corner_radius_bottom_left = 18
+
+[sub_resource type="StyleBoxFlat" id="Style_btn_ride"]
+bg_color = Color(0.14, 0.62, 0.32, 1)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.72, 0.96, 0.8, 1)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+
+[sub_resource type="StyleBoxFlat" id="Style_btn_haggle"]
+bg_color = Color(0.84, 0.56, 0.12, 1)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(1, 0.9, 0.66, 1)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+
+[sub_resource type="StyleBoxFlat" id="Style_btn_leave"]
+bg_color = Color(0.64, 0.24, 0.24, 1)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.95, 0.74, 0.74, 1)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+
+[sub_resource type="StyleBoxFlat" id="Style_btn_replay"]
+bg_color = Color(0.14, 0.58, 0.42, 1)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.72, 0.96, 0.86, 1)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
 
 [node name="DrivingWorld" type="Node3D"]
 script = ExtResource("1_world")
@@ -310,5 +452,322 @@ grow_vertical = 2
 mouse_filter = 2
 theme_override_font_sizes/font_size = 30
 text = "THROTTLE"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="RideManager" type="Node" parent="."]
+script = ExtResource("5_ride_mgr")
+tuktuk_path = NodePath("../Tuktuk")
+passenger_path = NodePath("../Passenger")
+dropoff_marker_path = NodePath("../DropoffMarker")
+
+[node name="Passenger" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5.5, 0.15, -60)
+
+[node name="Torso" type="MeshInstance3D" parent="Passenger"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.02, 0)
+mesh = SubResource("Mesh_passenger_torso")
+
+[node name="Head" type="MeshInstance3D" parent="Passenger"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.62, 0)
+mesh = SubResource("Mesh_passenger_head")
+
+[node name="Legs" type="MeshInstance3D" parent="Passenger"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.325, 0)
+mesh = SubResource("Mesh_passenger_legs")
+
+[node name="WaitRing" type="MeshInstance3D" parent="Passenger"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.025, 0)
+cast_shadow = 0
+mesh = SubResource("Mesh_passenger_ring")
+
+[node name="DropoffMarker" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, -220)
+visible = false
+
+[node name="ZonePad" type="MeshInstance3D" parent="DropoffMarker"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, 0)
+cast_shadow = 0
+mesh = SubResource("Mesh_dropoff_pad")
+
+[node name="BeaconColumn" type="MeshInstance3D" parent="DropoffMarker"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+cast_shadow = 0
+mesh = SubResource("Mesh_dropoff_beacon")
+
+[node name="BeaconRing" type="MeshInstance3D" parent="DropoffMarker"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+cast_shadow = 0
+mesh = SubResource("Mesh_dropoff_ring")
+
+[node name="RideUI" type="CanvasLayer" parent="."]
+layer = 2
+script = ExtResource("6_ride_ui")
+ride_manager_path = NodePath("../RideManager")
+offer_overlay_path = NodePath("OfferOverlay")
+result_overlay_path = NodePath("ResultOverlay")
+distance_hud_path = NodePath("DistanceHUD")
+distance_label_path = NodePath("DistanceHUD/DistanceLabel")
+ride_button_path = NodePath("OfferOverlay/OfferCard/ButtonsRow/RideButton")
+haggle_button_path = NodePath("OfferOverlay/OfferCard/ButtonsRow/HaggleButton")
+leave_button_path = NodePath("OfferOverlay/OfferCard/ButtonsRow/LeaveButton")
+result_fare_label_path = NodePath("ResultOverlay/ResultCard/ResultFareLabel")
+replay_button_path = NodePath("ResultOverlay/ResultCard/ReplayButton")
+
+[node name="OfferOverlay" type="Control" parent="RideUI"]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="DimBackdrop" type="ColorRect" parent="RideUI/OfferOverlay"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0, 0, 0, 0.55)
+
+[node name="OfferCard" type="PanelContainer" parent="RideUI/OfferOverlay"]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -350.0
+offset_top = -200.0
+offset_right = 350.0
+offset_bottom = 100.0
+grow_horizontal = 2
+grow_vertical = 2
+layout_direction = 3
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Style_ride_card")
+
+[node name="OfferTitle" type="Label" parent="RideUI/OfferOverlay/OfferCard"]
+layout_mode = 2
+size_flags_vertical = 0
+theme_override_colors/font_color = Color(1, 0.88, 0.48, 1)
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 34
+text = "زبون على الرصيف"
+text_direction = 1
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="OfferMessage" type="Label" parent="RideUI/OfferOverlay/OfferCard"]
+custom_minimum_size = Vector2(0, 70)
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_colors/font_color = Color(0.95, 0.96, 1, 1)
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 26
+text = "عايز أوصل قدام، بـ 20 جنيه"
+text_direction = 1
+horizontal_alignment = 1
+
+[node name="ButtonsRow" type="HBoxContainer" parent="RideUI/OfferOverlay/OfferCard"]
+layout_mode = 2
+size_flags_vertical = 8
+mouse_filter = 2
+theme_override_constants/separation = 18
+alignment = 1
+
+[node name="RideButton" type="Panel" parent="RideUI/OfferOverlay/OfferCard/ButtonsRow"]
+custom_minimum_size = Vector2(204, 84)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Style_btn_ride")
+script = ExtResource("7_action_btn")
+button_text = "اركب (20 جنيه)"
+
+[node name="Label" type="Label" parent="RideUI/OfferOverlay/OfferCard/ButtonsRow/RideButton"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.97, 0.99, 0.97, 1)
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 24
+text = "اركب (20 جنيه)"
+text_direction = 1
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="HaggleButton" type="Panel" parent="RideUI/OfferOverlay/OfferCard/ButtonsRow"]
+custom_minimum_size = Vector2(204, 84)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Style_btn_haggle")
+script = ExtResource("7_action_btn")
+button_text = "فاصل (25 جنيه)"
+
+[node name="Label" type="Label" parent="RideUI/OfferOverlay/OfferCard/ButtonsRow/HaggleButton"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.16, 0.1, 0.02, 1)
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 24
+text = "فاصل (25 جنيه)"
+text_direction = 1
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="LeaveButton" type="Panel" parent="RideUI/OfferOverlay/OfferCard/ButtonsRow"]
+custom_minimum_size = Vector2(204, 84)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Style_btn_leave")
+script = ExtResource("7_action_btn")
+button_text = "سيبه وامشي"
+
+[node name="Label" type="Label" parent="RideUI/OfferOverlay/OfferCard/ButtonsRow/LeaveButton"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.99, 0.95, 0.95, 1)
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 24
+text = "سيبه وامشي"
+text_direction = 1
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="ResultOverlay" type="Control" parent="RideUI"]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="DimBackdrop" type="ColorRect" parent="RideUI/ResultOverlay"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0, 0, 0, 0.55)
+
+[node name="ResultCard" type="PanelContainer" parent="RideUI/ResultOverlay"]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -280.0
+offset_top = -198.0
+offset_right = 280.0
+offset_bottom = 98.0
+grow_horizontal = 2
+grow_vertical = 2
+layout_direction = 3
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Style_ride_card")
+
+[node name="ResultTitle" type="Label" parent="RideUI/ResultOverlay/ResultCard"]
+layout_mode = 2
+size_flags_vertical = 0
+theme_override_colors/font_color = Color(0.55, 0.98, 0.68, 1)
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 36
+text = "وصلنا بالسلامة!"
+text_direction = 1
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="ResultFareLabel" type="Label" parent="RideUI/ResultOverlay/ResultCard"]
+custom_minimum_size = Vector2(0, 80)
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_colors/font_color = Color(1, 0.92, 0.56, 1)
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 32
+text = "كسبت 0 جنيه"
+text_direction = 1
+horizontal_alignment = 1
+
+[node name="ReplayButton" type="Panel" parent="RideUI/ResultOverlay/ResultCard"]
+custom_minimum_size = Vector2(280, 88)
+layout_mode = 2
+size_flags_horizontal = 4
+size_flags_vertical = 8
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Style_btn_replay")
+script = ExtResource("7_action_btn")
+button_text = "العب تاني"
+
+[node name="Label" type="Label" parent="RideUI/ResultOverlay/ResultCard/ReplayButton"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.97, 1, 0.98, 1)
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 28
+text = "العب تاني"
+text_direction = 1
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="DistanceHUD" type="Control" parent="RideUI"]
+visible = false
+layout_mode = 3
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -180.0
+offset_top = 92.0
+offset_right = 180.0
+offset_bottom = 148.0
+grow_horizontal = 2
+layout_direction = 3
+mouse_filter = 2
+
+[node name="DistanceLabel" type="Label" parent="RideUI/DistanceHUD"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.95, 0.65, 1)
+theme_override_colors/font_outline_color = Color(0.05, 0.08, 0.12, 0.9)
+theme_override_constants/outline_size = 4
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 30
+text = "فاضل 0 متر"
+text_direction = 1
 horizontal_alignment = 1
 vertical_alignment = 1

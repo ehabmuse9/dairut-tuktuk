@@ -14,6 +14,7 @@ extends Node3D
 @export var building_spacing := 28.0
 
 @onready var tuktuk: TuktukDriver = get_node_or_null(tuktuk_path) as TuktukDriver
+@onready var ride_manager: RideManager = get_node_or_null("RideManager") as RideManager
 @onready var throttle_button: TouchControlButton = $HUD/ThrottleButton
 @onready var brake_button: TouchControlButton = $HUD/BrakeButton
 @onready var steer_left_button: TouchControlButton = $HUD/SteerLeftButton
@@ -25,9 +26,17 @@ func _ready() -> void:
 	_build_street_dressing()
 	if tuktuk == null:
 		push_error("DrivingWorld: tuktuk not found at %s" % tuktuk_path)
+	if ride_manager != null:
+		ride_manager.modal_state_changed.connect(_on_modal_state_changed)
 
 func _physics_process(_delta: float) -> void:
 	if tuktuk == null:
+		return
+
+	if ride_manager != null and ride_manager.is_driving_blocked():
+		tuktuk.set_throttle(false)
+		tuktuk.set_brake(false)
+		tuktuk.set_steer(0.0)
 		return
 
 	var throttle_held := throttle_button.is_held
@@ -41,6 +50,27 @@ func _physics_process(_delta: float) -> void:
 	tuktuk.set_throttle(throttle_held)
 	tuktuk.set_brake(brake_held)
 	tuktuk.set_steer(steer)
+
+func _on_modal_state_changed(_is_modal: bool) -> void:
+	_clear_driving_touches()
+
+func _clear_driving_touches() -> void:
+	var buttons: Array[TouchControlButton] = [
+		throttle_button,
+		brake_button,
+		steer_left_button,
+		steer_right_button,
+	]
+	for button in buttons:
+		if button == null:
+			continue
+		button.clear_touches()
+		if button.is_held:
+			button.is_held = false
+	if tuktuk != null:
+		tuktuk.set_throttle(false)
+		tuktuk.set_brake(false)
+		tuktuk.set_steer(0.0)
 
 func _process(_delta: float) -> void:
 	if tuktuk == null:
