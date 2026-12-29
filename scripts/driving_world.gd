@@ -54,9 +54,16 @@ func _process(_delta: float) -> void:
 		tuktuk.steer_smoothed,
 	]
 
-## Dashes and buildings are built here instead of being authored node by node:
-## they are pure dressing, and code keeps the scene file readable.
+## Road markings, painted kerbs, ground verges, streetlamps, trees, and
+## buildings are built from primitives here to keep the scene file readable.
 func _build_street_dressing() -> void:
+	_build_road_markings()
+	_build_painted_kerbs()
+	_build_ground_detail()
+	_build_roadside_props()
+	_build_buildings()
+
+func _build_road_markings() -> void:
 	var dashes := Node3D.new()
 	dashes.name = "CenterDashes"
 	add_child(dashes)
@@ -64,31 +71,279 @@ func _build_street_dressing() -> void:
 	var dash_mesh := BoxMesh.new()
 	dash_mesh.size = Vector3(0.15, 0.02, 3.0)
 	var dash_material := StandardMaterial3D.new()
-	dash_material.albedo_color = Color(0.85, 0.85, 0.8)
+	dash_material.albedo_color = Color(0.9, 0.88, 0.78)
 	dash_material.roughness = 0.9
 	dash_mesh.material = dash_material
 
 	for i in dash_count:
 		var dash := MeshInstance3D.new()
 		dash.mesh = dash_mesh
-		dash.position = Vector3(0.0, 0.11, -5.0 - i * dash_spacing)
+		dash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dash.position = Vector3(0.0, 0.01, -5.0 - float(i) * dash_spacing)
 		dashes.add_child(dash)
 
+	var edge_mesh := BoxMesh.new()
+	edge_mesh.size = Vector3(0.14, 0.02, 400.0)
+	var edge_material := StandardMaterial3D.new()
+	edge_material.albedo_color = Color(0.86, 0.86, 0.82)
+	edge_material.roughness = 0.9
+	edge_mesh.material = edge_material
+
+	for side: float in [-1.0, 1.0]:
+		var edge := MeshInstance3D.new()
+		edge.mesh = edge_mesh
+		edge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		edge.position = Vector3(side * 4.22, 0.01, -190.0)
+		dashes.add_child(edge)
+
+func _build_painted_kerbs() -> void:
+	var kerbs := Node3D.new()
+	kerbs.name = "PaintedKerbs"
+	add_child(kerbs)
+
+	var segment_spacing := 6.0
+	var count_per_side := 67
+	var total := count_per_side * 2
+
+	var amber_mat := StandardMaterial3D.new()
+	amber_mat.albedo_color = Color(0.88, 0.68, 0.2)
+	amber_mat.roughness = 0.85
+
+	var cream_mat := StandardMaterial3D.new()
+	cream_mat.albedo_color = Color(0.88, 0.86, 0.8)
+	cream_mat.roughness = 0.85
+
+	var amber_mesh := BoxMesh.new()
+	amber_mesh.size = Vector3(0.42, 0.29, 2.8)
+	amber_mesh.material = amber_mat
+
+	var cream_mesh := BoxMesh.new()
+	cream_mesh.size = Vector3(0.42, 0.29, 2.8)
+	cream_mesh.material = cream_mat
+
+	var amber_mm := MultiMesh.new()
+	amber_mm.transform_format = MultiMesh.TRANSFORM_3D
+	amber_mm.mesh = amber_mesh
+	amber_mm.instance_count = total
+
+	var cream_mm := MultiMesh.new()
+	cream_mm.transform_format = MultiMesh.TRANSFORM_3D
+	cream_mm.mesh = cream_mesh
+	cream_mm.instance_count = total
+
+	var idx := 0
+	for side: float in [-1.0, 1.0]:
+		for i in count_per_side:
+			var z_base := 6.0 - float(i) * segment_spacing
+			amber_mm.set_instance_transform(
+				idx,
+				Transform3D(Basis.IDENTITY, Vector3(side * 4.75, 0.145, z_base))
+			)
+			cream_mm.set_instance_transform(
+				idx,
+				Transform3D(Basis.IDENTITY, Vector3(side * 4.75, 0.145, z_base - 3.0))
+			)
+			idx += 1
+
+	var amber_inst := MultiMeshInstance3D.new()
+	amber_inst.multimesh = amber_mm
+	amber_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	kerbs.add_child(amber_inst)
+
+	var cream_inst := MultiMeshInstance3D.new()
+	cream_inst.multimesh = cream_mm
+	cream_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	kerbs.add_child(cream_inst)
+
+func _build_ground_detail() -> void:
+	var detail := Node3D.new()
+	detail.name = "GroundDetail"
+	add_child(detail)
+
+	var verge_mat := StandardMaterial3D.new()
+	verge_mat.albedo_color = Color(0.36, 0.42, 0.24)
+	verge_mat.roughness = 1.0
+
+	var verge_mesh := BoxMesh.new()
+	verge_mesh.size = Vector3(5.5, 0.02, 420.0)
+	verge_mesh.material = verge_mat
+
+	for side: float in [-1.0, 1.0]:
+		var verge := MeshInstance3D.new()
+		verge.mesh = verge_mesh
+		verge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		verge.position = Vector3(side * 10.25, -0.015, -190.0)
+		detail.add_child(verge)
+
+	var soil_mat := StandardMaterial3D.new()
+	soil_mat.albedo_color = Color(0.36, 0.29, 0.2)
+	soil_mat.roughness = 1.0
+
+	var sand_mat := StandardMaterial3D.new()
+	sand_mat.albedo_color = Color(0.55, 0.45, 0.3)
+	sand_mat.roughness = 1.0
+
+	var soil_mesh := BoxMesh.new()
+	soil_mesh.size = Vector3(1.0, 0.012, 1.0)
+	soil_mesh.material = soil_mat
+
+	var sand_mesh := BoxMesh.new()
+	sand_mesh.size = Vector3(1.0, 0.016, 1.0)
+	sand_mesh.material = sand_mat
+
+	var patch_count := 80
+	var soil_mm := MultiMesh.new()
+	soil_mm.transform_format = MultiMesh.TRANSFORM_3D
+	soil_mm.mesh = soil_mesh
+	soil_mm.instance_count = patch_count
+
+	var sand_mm := MultiMesh.new()
+	sand_mm.transform_format = MultiMesh.TRANSFORM_3D
+	sand_mm.mesh = sand_mesh
+	sand_mm.instance_count = patch_count
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+
+	for i in patch_count:
+		var side_a := -1.0 if i % 2 == 0 else 1.0
+		var b_a := Basis.IDENTITY.scaled(Vector3(rng.randf_range(5.0, 18.0), 1.0, rng.randf_range(6.0, 22.0)))
+		var p_a := Vector3(side_a * rng.randf_range(16.0, 95.0), -0.024, rng.randf_range(-420.0, 40.0))
+		soil_mm.set_instance_transform(i, Transform3D(b_a, p_a))
+
+		var side_b := 1.0 if i % 2 == 0 else -1.0
+		var b_b := Basis.IDENTITY.scaled(Vector3(rng.randf_range(4.0, 16.0), 1.0, rng.randf_range(5.0, 18.0)))
+		var p_b := Vector3(side_b * rng.randf_range(15.0, 90.0), -0.02, rng.randf_range(-420.0, 40.0))
+		sand_mm.set_instance_transform(i, Transform3D(b_b, p_b))
+
+	var soil_inst := MultiMeshInstance3D.new()
+	soil_inst.multimesh = soil_mm
+	soil_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	detail.add_child(soil_inst)
+
+	var sand_inst := MultiMeshInstance3D.new()
+	sand_inst.multimesh = sand_mm
+	sand_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	detail.add_child(sand_inst)
+
+func _build_roadside_props() -> void:
+	var props := Node3D.new()
+	props.name = "RoadsideProps"
+	add_child(props)
+
+	var pole_mat := StandardMaterial3D.new()
+	pole_mat.albedo_color = Color(0.22, 0.24, 0.27)
+	pole_mat.roughness = 0.75
+
+	var lamp_mat := StandardMaterial3D.new()
+	lamp_mat.albedo_color = Color(0.95, 0.9, 0.74)
+	lamp_mat.roughness = 0.4
+
+	var pole_mesh := BoxMesh.new()
+	pole_mesh.size = Vector3(0.14, 4.8, 0.14)
+	pole_mesh.material = pole_mat
+
+	var arm_mesh := BoxMesh.new()
+	arm_mesh.size = Vector3(1.1, 0.1, 0.12)
+	arm_mesh.material = pole_mat
+
+	var head_mesh := BoxMesh.new()
+	head_mesh.size = Vector3(0.4, 0.12, 0.22)
+	head_mesh.material = lamp_mat
+
+	var lamp_pairs := 16
+	for i in lamp_pairs:
+		var z_pos := -10.0 - float(i) * 24.0
+		for side: float in [-1.0, 1.0]:
+			var pole := MeshInstance3D.new()
+			pole.mesh = pole_mesh
+			pole.position = Vector3(side * 7.25, 2.4, z_pos)
+			props.add_child(pole)
+
+			var arm := MeshInstance3D.new()
+			arm.mesh = arm_mesh
+			arm.position = Vector3(side * 6.7, 4.75, z_pos)
+			props.add_child(arm)
+
+			var head := MeshInstance3D.new()
+			head.mesh = head_mesh
+			head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			head.position = Vector3(side * 6.22, 4.66, z_pos)
+			props.add_child(head)
+
+	var trunk_mat := StandardMaterial3D.new()
+	trunk_mat.albedo_color = Color(0.36, 0.25, 0.16)
+	trunk_mat.roughness = 0.95
+
+	var canopy_mat_a := StandardMaterial3D.new()
+	canopy_mat_a.albedo_color = Color(0.28, 0.42, 0.2)
+	canopy_mat_a.roughness = 0.95
+
+	var canopy_mat_b := StandardMaterial3D.new()
+	canopy_mat_b.albedo_color = Color(0.34, 0.46, 0.22)
+	canopy_mat_b.roughness = 0.95
+
+	var trunk_mesh := CylinderMesh.new()
+	trunk_mesh.top_radius = 0.14
+	trunk_mesh.bottom_radius = 0.2
+	trunk_mesh.height = 2.2
+	trunk_mesh.radial_segments = 6
+	trunk_mesh.material = trunk_mat
+
+	var canopy_mesh_a := SphereMesh.new()
+	canopy_mesh_a.radius = 1.45
+	canopy_mesh_a.height = 2.5
+	canopy_mesh_a.radial_segments = 8
+	canopy_mesh_a.rings = 4
+	canopy_mesh_a.material = canopy_mat_a
+
+	var canopy_mesh_b := SphereMesh.new()
+	canopy_mesh_b.radius = 1.3
+	canopy_mesh_b.height = 2.2
+	canopy_mesh_b.radial_segments = 8
+	canopy_mesh_b.rings = 4
+	canopy_mesh_b.material = canopy_mat_b
+
+	var tree_pairs := 14
+	for i in tree_pairs:
+		var z_pos := -18.0 - float(i) * 26.0
+		for side: float in [-1.0, 1.0]:
+			var offset_z := 0.0 if side < 0.0 else -11.0
+			var trunk := MeshInstance3D.new()
+			trunk.mesh = trunk_mesh
+			trunk.position = Vector3(side * 9.8, 1.1, z_pos + offset_z)
+			props.add_child(trunk)
+
+			var canopy := MeshInstance3D.new()
+			canopy.mesh = canopy_mesh_a if (i + int(side > 0.0)) % 2 == 0 else canopy_mesh_b
+			canopy.position = Vector3(side * 9.8, 3.0, z_pos + offset_z)
+			props.add_child(canopy)
+
+func _build_buildings() -> void:
 	var buildings := Node3D.new()
 	buildings.name = "Buildings"
 	add_child(buildings)
 
+	var palette := [
+		Color(0.62, 0.56, 0.48),
+		Color(0.56, 0.46, 0.39),
+		Color(0.49, 0.52, 0.55),
+		Color(0.68, 0.62, 0.52),
+		Color(0.52, 0.42, 0.36),
+	]
+
 	for i in building_count:
-		var side := -1.0 if i % 2 == 0 else 1.0
-		var height := 6.0 + float(i % 4) * 2.0
-		var body := MeshInstance3D.new()
-		var box := BoxMesh.new()
-		box.size = Vector3(8.0, height, 16.0)
-		var material := StandardMaterial3D.new()
-		var shade := 0.30 + 0.05 * float(i % 5)
-		material.albedo_color = Color(shade, shade + 0.02, shade + 0.05)
-		material.roughness = 0.85
-		box.material = material
-		body.mesh = box
-		body.position = Vector3(side * 15.0, height * 0.5, -20.0 - float(i) * building_spacing)
-		buildings.add_child(body)
+		for side: float in [-1.0, 1.0]:
+			var idx := i * 2 + (0 if side < 0.0 else 1)
+			var height := 6.0 + float(idx % 4) * 2.2
+			var body := MeshInstance3D.new()
+			var box := BoxMesh.new()
+			box.size = Vector3(8.0, height, 15.0)
+			var material := StandardMaterial3D.new()
+			material.albedo_color = palette[idx % palette.size()]
+			material.roughness = 0.88
+			box.material = material
+			body.mesh = box
+			var z_offset := 0.0 if side < 0.0 else -10.0
+			body.position = Vector3(side * 16.5, height * 0.5, -22.0 - float(i) * building_spacing + z_offset)
+			buildings.add_child(body)

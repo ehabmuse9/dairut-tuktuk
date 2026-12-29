@@ -27,11 +27,11 @@ extends CharacterBody3D
 @export var max_yaw_rate := 1.7         ## rad/s at full authority
 @export var steer_response := 10.0      ## 1/s, steering smoothing
 @export var steer_speed_full := 3.0     ## m/s at which steering reaches full authority
-@export var top_speed_yaw_scale := 0.75 ## yaw multiplier at top speed
+@export var top_speed_yaw_scale := 0.5  ## yaw multiplier at top speed (~16.5 m radius at 14 m/s)
 
 @export_group("Body")
-@export var max_roll_deg := 6.0         ## outward roll at ~10 m/s^2 lateral
-@export var roll_response := 8.0        ## 1/s
+@export var max_roll_deg := 12.0        ## outward roll at ~10 m/s^2 lateral
+@export var roll_response := 11.0       ## 1/s
 @export var max_dive_deg := 3.0         ## nose down under braking
 @export var max_squat_deg := 1.8        ## nose up under acceleration
 @export var pitch_response := 8.0       ## 1/s
