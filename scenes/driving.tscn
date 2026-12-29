@@ -1,4 +1,4 @@
-[gd_scene load_steps=18 format=3]
+[gd_scene load_steps=21 format=3]
 
 [ext_resource type="Script" path="res://scripts/driving_world.gd" id="1_world"]
 [ext_resource type="Script" path="res://scripts/chase_camera.gd" id="2_cam"]
@@ -28,6 +28,10 @@ roughness = 0.9
 albedo_color = Color(0.5, 0.49, 0.45, 1)
 roughness = 0.9
 
+[sub_resource type="StandardMaterial3D" id="Mat_barrier_stripe"]
+albedo_color = Color(0.92, 0.46, 0.1, 1)
+roughness = 0.75
+
 [sub_resource type="BoxMesh" id="Mesh_road"]
 material = SubResource("Mat_road")
 size = Vector3(9, 0.2, 400)
@@ -38,17 +42,24 @@ size = Vector3(3, 0.3, 400)
 
 [sub_resource type="BoxMesh" id="Mesh_kerb"]
 material = SubResource("Mat_kerb")
-size = Vector3(0.4, 0.28, 400)
+size = Vector3(0.42, 0.3, 400)
 
-[sub_resource type="BoxShape3D" id="Shape_kerb_wall"]
-size = Vector3(0.5, 1, 420)
-
-[sub_resource type="BoxShape3D" id="Shape_end_wall"]
-size = Vector3(10.2, 1, 0.6)
-
-[sub_resource type="BoxMesh" id="Mesh_end_wall"]
+[sub_resource type="BoxMesh" id="Mesh_barrier_base"]
 material = SubResource("Mat_kerb")
-size = Vector3(10.2, 0.6, 0.4)
+size = Vector3(9.82, 0.48, 0.42)
+
+[sub_resource type="BoxMesh" id="Mesh_barrier_cap"]
+material = SubResource("Mat_barrier_stripe")
+size = Vector3(9.84, 0.18, 0.44)
+
+[sub_resource type="PhysicsMaterial" id="PhysMat_boundary"]
+friction = 0.05
+
+[sub_resource type="BoxShape3D" id="Shape_boundary_side"]
+size = Vector3(6, 8, 420)
+
+[sub_resource type="BoxShape3D" id="Shape_boundary_end"]
+size = Vector3(24, 8, 6)
 
 [sub_resource type="StandardMaterial3D" id="Mat_ground"]
 albedo_color = Color(0.46, 0.37, 0.25, 1)
@@ -86,45 +97,48 @@ mesh = SubResource("Mesh_sidewalk")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0, -190)
 mesh = SubResource("Mesh_sidewalk")
 
-[node name="KerbWallLeft" type="StaticBody3D" parent="Street"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.8, 0.4, -190)
+[node name="RoadBoundary" type="StaticBody3D" parent="Street"]
+physics_material_override = SubResource("PhysMat_boundary")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="Street/KerbWallLeft"]
-shape = SubResource("Shape_kerb_wall")
+[node name="WallLeft" type="CollisionShape3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.5, 3, -190)
+shape = SubResource("Shape_boundary_side")
 
-[node name="KerbMesh" type="MeshInstance3D" parent="Street/KerbWallLeft"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.05, -0.26, 0)
+[node name="WallRight" type="CollisionShape3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7.5, 3, -190)
+shape = SubResource("Shape_boundary_side")
+
+[node name="WallStart" type="CollisionShape3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 13)
+shape = SubResource("Shape_boundary_end")
+
+[node name="WallEnd" type="CollisionShape3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, -393)
+shape = SubResource("Shape_boundary_end")
+
+[node name="KerbLeft" type="MeshInstance3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.7, 0.15, -190)
 mesh = SubResource("Mesh_kerb")
 
-[node name="KerbWallRight" type="StaticBody3D" parent="Street"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.8, 0.4, -190)
-
-[node name="CollisionShape3D" type="CollisionShape3D" parent="Street/KerbWallRight"]
-shape = SubResource("Shape_kerb_wall")
-
-[node name="KerbMesh" type="MeshInstance3D" parent="Street/KerbWallRight"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.05, -0.26, 0)
+[node name="KerbRight" type="MeshInstance3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.7, 0.15, -190)
 mesh = SubResource("Mesh_kerb")
 
-[node name="EndWallNorth" type="StaticBody3D" parent="Street"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.4, 9)
+[node name="BarrierStartBase" type="MeshInstance3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.24, 10.21)
+mesh = SubResource("Mesh_barrier_base")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="Street/EndWallNorth"]
-shape = SubResource("Shape_end_wall")
+[node name="BarrierStartCap" type="MeshInstance3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.57, 10.21)
+mesh = SubResource("Mesh_barrier_cap")
 
-[node name="BarrierMesh" type="MeshInstance3D" parent="Street/EndWallNorth"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.1, 0)
-mesh = SubResource("Mesh_end_wall")
+[node name="BarrierEndBase" type="MeshInstance3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.24, -390.21)
+mesh = SubResource("Mesh_barrier_base")
 
-[node name="EndWallSouth" type="StaticBody3D" parent="Street"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.4, -389)
-
-[node name="CollisionShape3D" type="CollisionShape3D" parent="Street/EndWallSouth"]
-shape = SubResource("Shape_end_wall")
-
-[node name="BarrierMesh" type="MeshInstance3D" parent="Street/EndWallSouth"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.1, 0)
-mesh = SubResource("Mesh_end_wall")
+[node name="BarrierEndCap" type="MeshInstance3D" parent="Street/RoadBoundary"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.57, -390.21)
+mesh = SubResource("Mesh_barrier_cap")
 
 [node name="Ground" type="MeshInstance3D" parent="Street"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.05, -190)
