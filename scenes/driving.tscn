@@ -1,4 +1,4 @@
-[gd_scene load_steps=44 format=3]
+[gd_scene load_steps=45 format=3]
 
 [ext_resource type="Script" path="res://scripts/driving_world.gd" id="1_world"]
 [ext_resource type="Script" path="res://scripts/chase_camera.gd" id="2_cam"]
@@ -8,6 +8,7 @@
 [ext_resource type="Script" path="res://scripts/ride_ui.gd" id="6_ride_ui"]
 [ext_resource type="Script" path="res://scripts/touch_action_button.gd" id="7_action_btn"]
 [ext_resource type="FontFile" path="res://assets/fonts/Tajawal-Regular.ttf" id="8_font_tajawal"]
+[ext_resource type="Script" path="res://scripts/fork_geometry.gd" id="ext_fork_geom"]
 
 [sub_resource type="Environment" id="Env_day"]
 background_mode = 1
@@ -775,3 +776,8 @@ text = "فاضل 0 متر"
 text_direction = 1
 horizontal_alignment = 1
 vertical_alignment = 1
+
+[node name="ForkGeometry" type="Node3D" parent="."]
+script = ExtResource("ext_fork_geom")
+wall_left_path = NodePath("../Street/RoadBoundary/WallLeft")
+ground_body_path = NodePath("../GroundBody")

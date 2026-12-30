@@ -185,6 +185,19 @@ func _build_painted_kerbs() -> void:
 	cream_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	kerbs.add_child(cream_inst)
 
+const SIDE_CORRIDOR_MIN_X := -38.0
+const SIDE_CORRIDOR_MAX_X := -7.0
+const SIDE_CORRIDOR_MIN_Z := -206.0
+const SIDE_CORRIDOR_MAX_Z := -104.0
+
+func _intersects_side_corridor(pos: Vector3, half_extents: Vector3) -> bool:
+	return (
+		pos.x + half_extents.x >= SIDE_CORRIDOR_MIN_X
+		and pos.x - half_extents.x <= SIDE_CORRIDOR_MAX_X
+		and pos.z + half_extents.z >= SIDE_CORRIDOR_MIN_Z
+		and pos.z - half_extents.z <= SIDE_CORRIDOR_MAX_Z
+	)
+
 func _build_ground_detail() -> void:
 	var detail := Node3D.new()
 	detail.name = "GroundDetail"
@@ -194,16 +207,25 @@ func _build_ground_detail() -> void:
 	verge_mat.albedo_color = Color(0.36, 0.42, 0.24)
 	verge_mat.roughness = 1.0
 
-	var verge_mesh := BoxMesh.new()
-	verge_mesh.size = Vector3(5.5, 0.02, 420.0)
-	verge_mesh.material = verge_mat
+	var right_verge_mesh := BoxMesh.new()
+	right_verge_mesh.size = Vector3(5.5, 0.02, 420.0)
+	right_verge_mesh.material = verge_mat
+	var right_verge := MeshInstance3D.new()
+	right_verge.mesh = right_verge_mesh
+	right_verge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	right_verge.position = Vector3(10.25, -0.015, -190.0)
+	detail.add_child(right_verge)
 
-	for side: float in [-1.0, 1.0]:
-		var verge := MeshInstance3D.new()
-		verge.mesh = verge_mesh
-		verge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		verge.position = Vector3(side * 10.25, -0.015, -190.0)
-		detail.add_child(verge)
+	# Split the left verge around z in [-206, -104] to keep the side corridor clear.
+	for span in [Vector2(-104.0, 20.0), Vector2(-400.0, -206.0)]:
+		var v_mesh := BoxMesh.new()
+		v_mesh.size = Vector3(5.5, 0.02, span.y - span.x)
+		v_mesh.material = verge_mat
+		var v_inst := MeshInstance3D.new()
+		v_inst.mesh = v_mesh
+		v_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		v_inst.position = Vector3(-10.25, -0.015, (span.x + span.y) * 0.5)
+		detail.add_child(v_inst)
 
 	var soil_mat := StandardMaterial3D.new()
 	soil_mat.albedo_color = Color(0.36, 0.29, 0.2)
@@ -222,29 +244,40 @@ func _build_ground_detail() -> void:
 	sand_mesh.material = sand_mat
 
 	var patch_count := 80
-	var soil_mm := MultiMesh.new()
-	soil_mm.transform_format = MultiMesh.TRANSFORM_3D
-	soil_mm.mesh = soil_mesh
-	soil_mm.instance_count = patch_count
-
-	var sand_mm := MultiMesh.new()
-	sand_mm.transform_format = MultiMesh.TRANSFORM_3D
-	sand_mm.mesh = sand_mesh
-	sand_mm.instance_count = patch_count
+	var soil_transforms: Array[Transform3D] = []
+	var sand_transforms: Array[Transform3D] = []
 
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 42
 
 	for i in patch_count:
 		var side_a := -1.0 if i % 2 == 0 else 1.0
-		var b_a := Basis.IDENTITY.scaled(Vector3(rng.randf_range(5.0, 18.0), 1.0, rng.randf_range(6.0, 22.0)))
+		var sx_a := rng.randf_range(5.0, 18.0)
+		var sz_a := rng.randf_range(6.0, 22.0)
 		var p_a := Vector3(side_a * rng.randf_range(16.0, 95.0), -0.024, rng.randf_range(-420.0, 40.0))
-		soil_mm.set_instance_transform(i, Transform3D(b_a, p_a))
+		if not _intersects_side_corridor(p_a, Vector3(sx_a * 0.5, 0.0, sz_a * 0.5)):
+			soil_transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_a, 1.0, sz_a)), p_a))
 
 		var side_b := 1.0 if i % 2 == 0 else -1.0
-		var b_b := Basis.IDENTITY.scaled(Vector3(rng.randf_range(4.0, 16.0), 1.0, rng.randf_range(5.0, 18.0)))
+		var sx_b := rng.randf_range(4.0, 16.0)
+		var sz_b := rng.randf_range(5.0, 18.0)
 		var p_b := Vector3(side_b * rng.randf_range(15.0, 90.0), -0.02, rng.randf_range(-420.0, 40.0))
-		sand_mm.set_instance_transform(i, Transform3D(b_b, p_b))
+		if not _intersects_side_corridor(p_b, Vector3(sx_b * 0.5, 0.0, sz_b * 0.5)):
+			sand_transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_b, 1.0, sz_b)), p_b))
+
+	var soil_mm := MultiMesh.new()
+	soil_mm.transform_format = MultiMesh.TRANSFORM_3D
+	soil_mm.mesh = soil_mesh
+	soil_mm.instance_count = soil_transforms.size()
+	for i in soil_transforms.size():
+		soil_mm.set_instance_transform(i, soil_transforms[i])
+
+	var sand_mm := MultiMesh.new()
+	sand_mm.transform_format = MultiMesh.TRANSFORM_3D
+	sand_mm.mesh = sand_mesh
+	sand_mm.instance_count = sand_transforms.size()
+	for i in sand_transforms.size():
+		sand_mm.set_instance_transform(i, sand_transforms[i])
 
 	var soil_inst := MultiMeshInstance3D.new()
 	soil_inst.multimesh = soil_mm
@@ -285,9 +318,13 @@ func _build_roadside_props() -> void:
 	for i in lamp_pairs:
 		var z_pos := -10.0 - float(i) * 24.0
 		for side: float in [-1.0, 1.0]:
+			var pole_pos := Vector3(side * 7.25, 2.4, z_pos)
+			if _intersects_side_corridor(pole_pos, Vector3(0.07, 0.0, 0.07)):
+				continue
+
 			var pole := MeshInstance3D.new()
 			pole.mesh = pole_mesh
-			pole.position = Vector3(side * 7.25, 2.4, z_pos)
+			pole.position = pole_pos
 			props.add_child(pole)
 
 			var arm := MeshInstance3D.new()
@@ -339,9 +376,13 @@ func _build_roadside_props() -> void:
 		var z_pos := -18.0 - float(i) * 26.0
 		for side: float in [-1.0, 1.0]:
 			var offset_z := 0.0 if side < 0.0 else -11.0
+			var tree_pos := Vector3(side * 9.8, 1.1, z_pos + offset_z)
+			if _intersects_side_corridor(tree_pos, Vector3(1.45, 0.0, 1.45)):
+				continue
+
 			var trunk := MeshInstance3D.new()
 			trunk.mesh = trunk_mesh
-			trunk.position = Vector3(side * 9.8, 1.1, z_pos + offset_z)
+			trunk.position = tree_pos
 			props.add_child(trunk)
 
 			var canopy := MeshInstance3D.new()
@@ -366,6 +407,11 @@ func _build_buildings() -> void:
 		for side: float in [-1.0, 1.0]:
 			var idx := i * 2 + (0 if side < 0.0 else 1)
 			var height := 6.0 + float(idx % 4) * 2.2
+			var z_offset := 0.0 if side < 0.0 else -10.0
+			var b_pos := Vector3(side * 16.5, height * 0.5, -22.0 - float(i) * building_spacing + z_offset)
+			if _intersects_side_corridor(b_pos, Vector3(4.0, 0.0, 7.5)):
+				continue
+
 			var body := MeshInstance3D.new()
 			var box := BoxMesh.new()
 			box.size = Vector3(8.0, height, 15.0)
@@ -374,6 +420,5 @@ func _build_buildings() -> void:
 			material.roughness = 0.88
 			box.material = material
 			body.mesh = box
-			var z_offset := 0.0 if side < 0.0 else -10.0
-			body.position = Vector3(side * 16.5, height * 0.5, -22.0 - float(i) * building_spacing + z_offset)
+			body.position = b_pos
 			buildings.add_child(body)
