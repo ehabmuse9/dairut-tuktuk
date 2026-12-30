@@ -31,6 +31,7 @@ const DIRECT_GATE_MIN_Z := -114.0
 
 var selected_route: int = Route.NONE
 var is_route_locked: bool = false
+var player_arrived_first: bool = false
 
 var _ride_manager: Node = null
 var _player: Node3D = null
@@ -73,6 +74,7 @@ func check_position(pos: Vector3) -> void:
 func reset_for_new_trip() -> void:
 	selected_route = Route.NONE
 	is_route_locked = false
+	player_arrived_first = false
 	_rival_arrived_first = false
 	_outcome_emitted = false
 
@@ -104,6 +106,12 @@ func get_selected_route_name() -> String:
 func is_rival_arrived_first() -> bool:
 	return _rival_arrived_first
 
+func is_player_arrived_first() -> bool:
+	return player_arrived_first
+
+func has_rival_outcome() -> bool:
+	return _outcome_emitted
+
 func get_current_phase() -> int:
 	return _current_phase
 
@@ -127,6 +135,8 @@ func _resolve_nodes() -> void:
 
 	if not rival_tuktuk_path.is_empty():
 		_rival_tuktuk = get_node_or_null(rival_tuktuk_path)
+	if _rival_tuktuk == null and get_parent() != null:
+		_rival_tuktuk = get_parent().find_child("RivalTuktuk", true, false)
 
 func _resolve_player() -> Node3D:
 	var node: Node3D = get_node_or_null(player_path) as Node3D
@@ -201,4 +211,5 @@ func _on_ride_completed(_fare: int) -> void:
 	if _outcome_emitted:
 		return
 	_outcome_emitted = true
-	rival_outcome.emit(not _rival_arrived_first)
+	player_arrived_first = not _rival_arrived_first
+	rival_outcome.emit(player_arrived_first)

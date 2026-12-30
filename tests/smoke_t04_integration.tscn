@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/smoke_t04_integration.gd" id="1_smoke_t04_integration"]
+
+[node name="SmokeT04Integration" type="Node"]
+script = ExtResource("1_smoke_t04_integration")
