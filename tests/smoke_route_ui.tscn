@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/smoke_route_ui.gd" id="1_smoke_route_ui"]
+
+[node name="SmokeRouteUI" type="Node"]
+script = ExtResource("1_smoke_route_ui")

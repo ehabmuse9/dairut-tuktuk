@@ -1,4 +1,4 @@
-[gd_scene load_steps=47 format=3]
+[gd_scene load_steps=48 format=3]
 
 [ext_resource type="Script" path="res://scripts/driving_world.gd" id="1_world"]
 [ext_resource type="Script" path="res://scripts/chase_camera.gd" id="2_cam"]
@@ -11,6 +11,7 @@
 [ext_resource type="Script" path="res://scripts/fork_geometry.gd" id="ext_fork_geom"]
 [ext_resource type="Script" path="res://scripts/route_controller.gd" id="route_controller"]
 [ext_resource type="Script" path="res://scripts/rival_tuktuk.gd" id="rival_tuktuk"]
+[ext_resource type="Script" path="res://scripts/route_ui.gd" id="route_ui"]
 
 [sub_resource type="Environment" id="Env_day"]
 background_mode = 1
@@ -796,3 +797,87 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -95)
 script = ExtResource("rival_tuktuk")
 ride_manager_path = NodePath("../RideManager")
 dropoff_marker_path = NodePath("../DropoffMarker")
+
+[node name="RouteUI" type="CanvasLayer" parent="."]
+layer = 3
+script = ExtResource("route_ui")
+ride_manager_path = NodePath("../RideManager")
+route_controller_path = NodePath("../RouteController")
+rival_tuktuk_path = NodePath("../RivalTuktuk")
+player_path = NodePath("../Tuktuk")
+prompt_label_path = NodePath("RouteHudRoot/RoutePromptLabel")
+selected_label_path = NodePath("RouteHudRoot/SelectedRouteLabel")
+outcome_label_path = NodePath("RouteHudRoot/RivalOutcomeLabel")
+
+[node name="RouteHudRoot" type="Control" parent="RouteUI"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+layout_direction = 2
+
+[node name="RoutePromptLabel" type="Label" parent="RouteUI/RouteHudRoot"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -320.0
+offset_top = 92.0
+offset_right = 320.0
+offset_bottom = 136.0
+grow_horizontal = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.92, 0.52, 1)
+theme_override_colors/font_outline_color = Color(0.05, 0.05, 0.06, 0.9)
+theme_override_constants/outline_size = 4
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 26
+text = "اختر الطريق: مباشر أمام / جانبي يسار"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="SelectedRouteLabel" type="Label" parent="RouteUI/RouteHudRoot"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -220.0
+offset_top = 92.0
+offset_right = 220.0
+offset_bottom = 136.0
+grow_horizontal = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.32, 0.92, 0.56, 1)
+theme_override_colors/font_outline_color = Color(0.05, 0.05, 0.06, 0.9)
+theme_override_constants/outline_size = 4
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 26
+text = "الطريق: مباشر"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="RivalOutcomeLabel" type="Label" parent="RouteUI/RouteHudRoot"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -240.0
+offset_top = 140.0
+offset_right = 240.0
+offset_bottom = 184.0
+grow_horizontal = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.32, 0.95, 0.58, 1)
+theme_override_colors/font_outline_color = Color(0.05, 0.05, 0.06, 0.9)
+theme_override_constants/outline_size = 4
+theme_override_fonts/font = ExtResource("8_font_tajawal")
+theme_override_font_sizes/font_size = 26
+text = "وصلت أولاً"
+horizontal_alignment = 1
+vertical_alignment = 1
