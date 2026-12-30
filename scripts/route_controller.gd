@@ -14,15 +14,18 @@ enum Route {
 	SIDE = 2,
 }
 
-const SIDE_GATE_MIN_X := -14.0
+const SIDE_GATE_MIN_X := -38.0
 const SIDE_GATE_MAX_X := -7.5
-const SIDE_GATE_MAX_Z := -112.0
-const SIDE_GATE_MIN_Z := -116.0
+const SIDE_GATE_MAX_Z := -110.0
+const SIDE_GATE_MIN_Z := -130.0
 
 const DIRECT_GATE_MIN_X := -4.5
 const DIRECT_GATE_MAX_X := 4.5
 const DIRECT_GATE_MAX_Z := -110.0
-const DIRECT_GATE_MIN_Z := -114.0
+const DIRECT_GATE_MIN_Z := -130.0
+
+const FORK_PAST_Z := -130.0
+const SIDE_CORRIDOR_MAX_X := -7.5
 
 @export var ride_manager_path: NodePath = ^"../RideManager"
 @export var player_path: NodePath = ^"../Tuktuk"
@@ -33,22 +36,19 @@ var selected_route: int = Route.NONE
 var is_route_locked: bool = false
 var player_arrived_first: bool = false
 
-var _ride_manager: Node = null
+var _ride_manager: RideManager = null
+var _standin_manager: Node = null
 var _player: Node3D = null
 var _rival_tuktuk: Node = null
+var _locking_enabled: bool = false
 
-var _phase_waiting: int = 0
-var _phase_offer: int = 1
-var _phase_active: int = 3
-var _phase_result: int = 4
-var _current_phase: int = 0
+var _current_phase: int = RideManager.Phase.WAITING_FOR_PICKUP
 
 var _rival_arrived_first: bool = false
 var _outcome_emitted: bool = false
 
 func _ready() -> void:
 	_resolve_nodes()
-	_resolve_phase_constants()
 	_connect_signals()
 	_sync_initial_phase()
 
@@ -70,6 +70,8 @@ func check_position(pos: Vector3) -> void:
 		_lock_route(Route.SIDE)
 	elif x >= DIRECT_GATE_MIN_X and x <= DIRECT_GATE_MAX_X and z <= DIRECT_GATE_MAX_Z and z >= DIRECT_GATE_MIN_Z:
 		_lock_route(Route.DIRECT)
+	elif z < FORK_PAST_Z:
+		_lock_route(Route.SIDE if x <= SIDE_CORRIDOR_MAX_X else Route.DIRECT)
 
 func reset_for_new_trip() -> void:
 	selected_route = Route.NONE
@@ -84,16 +86,12 @@ func notify_rival_arrived() -> void:
 
 func get_route_waypoints(route_id: int = -1) -> Array[Vector3]:
 	var target: int = selected_route if route_id == -1 else route_id
-	if target == Route.DIRECT:
-		return ForkGeometry.DIRECT_ROUTE.duplicate()
 	if target == Route.SIDE:
 		return ForkGeometry.SIDE_ROUTE.duplicate()
-	return []
+	return ForkGeometry.DIRECT_ROUTE.duplicate()
 
 func get_route_length(route_id: int = -1) -> float:
 	var waypoints: Array[Vector3] = get_route_waypoints(route_id)
-	if waypoints.is_empty():
-		return 0.0
 	return ForkGeometry.measure_polyline(waypoints)
 
 func get_selected_route_name() -> String:
@@ -113,21 +111,34 @@ func has_rival_outcome() -> bool:
 	return _outcome_emitted
 
 func get_current_phase() -> int:
+	if _ride_manager != null:
+		return _ride_manager.trip_phase
+	if _standin_manager != null:
+		return int(_standin_manager.get("trip_phase"))
 	return _current_phase
 
 func _lock_route(route_id: int) -> void:
-	if is_route_locked:
+	if is_route_locked or not _locking_enabled:
 		return
 	selected_route = route_id
 	is_route_locked = true
 	route_locked.emit(route_id)
 
 func _resolve_nodes() -> void:
-	_ride_manager = get_node_or_null(ride_manager_path)
-	if _ride_manager == null and get_parent() != null:
-		_ride_manager = get_parent().find_child("RideManager", true, false)
-	if _ride_manager == null:
-		push_error("RouteController: RideManager not found at %s" % ride_manager_path)
+	var candidate: Node = get_node_or_null(ride_manager_path)
+	if candidate == null and get_parent() != null:
+		candidate = get_parent().find_child("RideManager", true, false)
+
+	_ride_manager = candidate as RideManager
+	_standin_manager = null
+	if _ride_manager != null:
+		_locking_enabled = true
+	elif _is_valid_standin_manager(candidate):
+		_standin_manager = candidate
+		_locking_enabled = true
+	else:
+		_locking_enabled = false
+		push_error("RouteController: RideManager not found (or invalid) at '%s'; route locking disabled" % ride_manager_path)
 
 	_player = _resolve_player()
 	if _player == null:
@@ -137,6 +148,14 @@ func _resolve_nodes() -> void:
 		_rival_tuktuk = get_node_or_null(rival_tuktuk_path)
 	if _rival_tuktuk == null and get_parent() != null:
 		_rival_tuktuk = get_parent().find_child("RivalTuktuk", true, false)
+
+func _is_valid_standin_manager(node: Node) -> bool:
+	return (
+		node != null
+		and node.get("trip_phase") != null
+		and node.has_signal("phase_changed")
+		and node.has_signal("ride_completed")
+	)
 
 func _resolve_player() -> Node3D:
 	var node: Node3D = get_node_or_null(player_path) as Node3D
@@ -156,52 +175,45 @@ func _resolve_player() -> Node3D:
 			return candidate as Node3D
 	return null
 
-func _resolve_phase_constants() -> void:
-	if _ride_manager == null:
-		return
-	var script: Script = _ride_manager.get_script() as Script
-	if script == null:
-		return
-	var constants: Dictionary = script.get_script_constant_map()
-	if constants.has("Phase") and constants["Phase"] is Dictionary:
-		var phase_enum: Dictionary = constants["Phase"] as Dictionary
-		if phase_enum.has("WAITING_FOR_PICKUP"):
-			_phase_waiting = int(phase_enum["WAITING_FOR_PICKUP"])
-		if phase_enum.has("OFFER_OPEN"):
-			_phase_offer = int(phase_enum["OFFER_OPEN"])
-		if phase_enum.has("RIDE_ACTIVE"):
-			_phase_active = int(phase_enum["RIDE_ACTIVE"])
-		if phase_enum.has("RIDE_RESULT"):
-			_phase_result = int(phase_enum["RIDE_RESULT"])
-
 func _connect_signals() -> void:
 	if _ride_manager != null:
-		if _ride_manager.has_signal("phase_changed") and not _ride_manager.is_connected("phase_changed", _on_phase_changed):
-			_ride_manager.connect("phase_changed", _on_phase_changed)
-		if _ride_manager.has_signal("ride_completed") and not _ride_manager.is_connected("ride_completed", _on_ride_completed):
-			_ride_manager.connect("ride_completed", _on_ride_completed)
+		if not _ride_manager.phase_changed.is_connected(_on_phase_changed):
+			_ride_manager.phase_changed.connect(_on_phase_changed)
+		if not _ride_manager.ride_completed.is_connected(_on_ride_completed):
+			_ride_manager.ride_completed.connect(_on_ride_completed)
+	elif _standin_manager != null:
+		if not _standin_manager.is_connected("phase_changed", _on_standin_phase_changed):
+			_standin_manager.connect("phase_changed", _on_standin_phase_changed)
+		if not _standin_manager.is_connected("ride_completed", _on_ride_completed):
+			_standin_manager.connect("ride_completed", _on_ride_completed)
 	if _rival_tuktuk != null:
 		if _rival_tuktuk.has_signal("rival_arrived") and not _rival_tuktuk.is_connected("rival_arrived", _on_rival_arrived):
 			_rival_tuktuk.connect("rival_arrived", _on_rival_arrived)
 
 func _sync_initial_phase() -> void:
-	if _ride_manager == null:
-		return
-	var phase_val: Variant = _ride_manager.get("trip_phase")
-	if phase_val != null:
-		_current_phase = int(phase_val)
+	if _ride_manager != null:
+		_current_phase = _ride_manager.trip_phase
+	elif _standin_manager != null:
+		_current_phase = int(_standin_manager.get("trip_phase"))
 
 func _is_ride_active() -> bool:
-	if _ride_manager == null:
-		return _current_phase == _phase_active
-	var phase_val: Variant = _ride_manager.get("trip_phase")
-	if phase_val != null:
-		return int(phase_val) == _phase_active
-	return _current_phase == _phase_active
+	if not _locking_enabled:
+		return false
+	if _ride_manager != null:
+		return _ride_manager.trip_phase == RideManager.Phase.RIDE_ACTIVE
+	if _standin_manager != null:
+		return int(_standin_manager.get("trip_phase")) == RideManager.Phase.RIDE_ACTIVE
+	return false
 
-func _on_phase_changed(new_phase: int) -> void:
+func _on_phase_changed(new_phase: RideManager.Phase) -> void:
+	_handle_phase_changed(new_phase)
+
+func _on_standin_phase_changed(new_phase: int) -> void:
+	_handle_phase_changed(new_phase)
+
+func _handle_phase_changed(new_phase: int) -> void:
 	_current_phase = new_phase
-	if new_phase == _phase_waiting or new_phase == _phase_offer:
+	if new_phase == RideManager.Phase.WAITING_FOR_PICKUP or new_phase == RideManager.Phase.OFFER_OPEN:
 		reset_for_new_trip()
 
 func _on_rival_arrived() -> void:

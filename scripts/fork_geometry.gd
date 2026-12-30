@@ -33,13 +33,13 @@ const GAP_1_END_Z := -116.0
 const GAP_2_START_Z := -194.0
 const GAP_2_END_Z := -206.0
 const WALL_LEFT_X := -7.5
-const DEFAULT_WALL_LEFT_Z_MAX := 13.0
-const DEFAULT_WALL_LEFT_Z_MIN := -393.0
 
 const GROUND_REQ_MIN_X := -38.0
 const GROUND_REQ_MAX_X := 7.5
 const GROUND_REQ_MIN_Z := -210.0
 const GROUND_REQ_MAX_Z := -100.0
+const GROUND_HEIGHT_TOLERANCE := 0.1
+const GROUND_RECT_EPS := 0.01
 
 @export var wall_left_path: NodePath = ^"../Street/RoadBoundary/WallLeft"
 @export var ground_body_path: NodePath = ^"../GroundBody"
@@ -72,23 +72,19 @@ func _split_wall_left() -> void:
 		push_error("ForkGeometry: WallLeft parent is not a StaticBody3D")
 		return
 
-	# Capture original bounds; clamp thickness so thin walls do not block rays starting near x = -7.5.
-	var wall_x := WALL_LEFT_X
-	var wall_y := 3.0
-	var thickness := WALL_THICKNESS
-	var height := 6.0
-	var z_max := DEFAULT_WALL_LEFT_Z_MAX
-	var z_min := DEFAULT_WALL_LEFT_Z_MIN
+	if not (wall_left.shape is BoxShape3D):
+		var found_type := "null" if wall_left.shape == null else wall_left.shape.get_class()
+		push_error("ForkGeometry: WallLeft shape is not a BoxShape3D (got %s); leaving WallLeft untouched" % found_type)
+		return
 
-	if wall_left.shape is BoxShape3D:
-		var orig_box := wall_left.shape as BoxShape3D
-		var cs_pos := wall_left.global_position
-		wall_x = cs_pos.x
-		wall_y = cs_pos.y
-		thickness = minf(orig_box.size.x, WALL_THICKNESS)
-		height = orig_box.size.y
-		z_max = cs_pos.z + orig_box.size.z * 0.5
-		z_min = cs_pos.z - orig_box.size.z * 0.5
+	var orig_box := wall_left.shape as BoxShape3D
+	var cs_pos := wall_left.global_position
+	var wall_x := cs_pos.x
+	var wall_y := cs_pos.y
+	var thickness := orig_box.size.x
+	var height := orig_box.size.y
+	var z_max := cs_pos.z + orig_box.size.z * 0.5
+	var z_min := cs_pos.z - orig_box.size.z * 0.5
 
 	# Disable WallLeft without mutating its BoxShape3D, which is shared with WallRight.
 	wall_left.disabled = true
@@ -106,15 +102,48 @@ func _split_wall_left() -> void:
 		if seg_len <= 0.0:
 			continue
 		var center_z := (z_hi + z_lo) * 0.5
+		_add_split_wall_segment(road_boundary, seg["name"], wall_x, wall_y, center_z, thickness, height, seg_len)
 
-		var shape := BoxShape3D.new()
-		shape.size = Vector3(thickness, height, seg_len)
+func _add_split_wall_segment(
+	road_boundary: StaticBody3D,
+	base_name: String,
+	wall_x: float,
+	wall_y: float,
+	center_z: float,
+	thickness: float,
+	height: float,
+	seg_len: float
+) -> void:
+	# Reproduce the full original width (inner face at x = -4.5, outer face at x = -10.5)
+	# while keeping the centre core at WALL_THICKNESS so cross-wall ray probes starting
+	# inside the 6 m body still hit it instead of being ignored as inside hits.
+	if thickness <= WALL_THICKNESS:
+		_create_wall_collision_box(road_boundary, base_name, Vector3(thickness, height, seg_len), Vector3(wall_x, wall_y, center_z))
+		return
 
-		var cs := CollisionShape3D.new()
-		cs.name = seg["name"]
-		cs.shape = shape
-		cs.position = road_boundary.to_local(Vector3(wall_x, wall_y, center_z))
-		road_boundary.add_child(cs)
+	var half_thick := thickness * 0.5
+	var half_core := WALL_THICKNESS * 0.5
+	var side_thickness := half_thick - half_core
+	var side_offset := half_core + side_thickness * 0.5
+
+	_create_wall_collision_box(road_boundary, base_name, Vector3(WALL_THICKNESS, height, seg_len), Vector3(wall_x, wall_y, center_z))
+	_create_wall_collision_box(road_boundary, "%sInner" % base_name, Vector3(side_thickness, height, seg_len), Vector3(wall_x + side_offset, wall_y, center_z))
+	_create_wall_collision_box(road_boundary, "%sOuter" % base_name, Vector3(side_thickness, height, seg_len), Vector3(wall_x - side_offset, wall_y, center_z))
+
+func _create_wall_collision_box(
+	parent: StaticBody3D,
+	node_name: String,
+	size: Vector3,
+	world_center: Vector3
+) -> void:
+	var shape := BoxShape3D.new()
+	shape.size = size
+
+	var cs := CollisionShape3D.new()
+	cs.name = node_name
+	cs.shape = shape
+	cs.position = parent.to_local(world_center)
+	parent.add_child(cs)
 
 func _ensure_ground_coverage() -> void:
 	var ground_body := get_node_or_null(ground_body_path) as StaticBody3D
@@ -124,49 +153,84 @@ func _ensure_ground_coverage() -> void:
 		push_error("ForkGeometry: GroundBody not found at %s" % ground_body_path)
 		return
 
-	var covered := false
+	var uncovered: Array[Rect2] = [
+		Rect2(
+			GROUND_REQ_MIN_X,
+			GROUND_REQ_MIN_Z,
+			GROUND_REQ_MAX_X - GROUND_REQ_MIN_X,
+			GROUND_REQ_MAX_Z - GROUND_REQ_MIN_Z
+		),
+	]
+
 	for child in ground_body.get_children():
-		if child is CollisionShape3D and (child as CollisionShape3D).shape is BoxShape3D:
-			var cs := child as CollisionShape3D
-			var box := cs.shape as BoxShape3D
-			var p := cs.global_position
-			var min_x := p.x - box.size.x * 0.5
-			var max_x := p.x + box.size.x * 0.5
-			var min_z := p.z - box.size.z * 0.5
-			var max_z := p.z + box.size.z * 0.5
-			if (
-				min_x <= GROUND_REQ_MIN_X
-				and max_x >= GROUND_REQ_MAX_X
-				and min_z <= GROUND_REQ_MIN_Z
-				and max_z >= GROUND_REQ_MAX_Z
-			):
-				covered = true
-				break
+		if not (child is CollisionShape3D):
+			continue
+		var cs := child as CollisionShape3D
+		if cs.disabled or not (cs.shape is BoxShape3D):
+			continue
+		var box := cs.shape as BoxShape3D
+		var p := cs.global_position
+		var top_y := p.y + box.size.y * 0.5
+		if absf(top_y) > GROUND_HEIGHT_TOLERANCE:
+			continue
 
-	if covered:
-		return
-
-	var ext_min_x := -39.0
-	var ext_max_x := 8.0
-	var ext_min_z := -212.0
-	var ext_max_z := -98.0
-	var ext_height := 0.4
-
-	var ext_box := BoxShape3D.new()
-	ext_box.size = Vector3(ext_max_x - ext_min_x, ext_height, ext_max_z - ext_min_z)
-
-	var ext_cs := CollisionShape3D.new()
-	ext_cs.name = "SideCorridorGroundExt"
-	ext_cs.shape = ext_box
-	# Top flush at y = 0.0 so driving feel is unchanged.
-	ext_cs.position = ground_body.to_local(
-		Vector3(
-			(ext_min_x + ext_max_x) * 0.5,
-			-ext_height * 0.5,
-			(ext_min_z + ext_max_z) * 0.5
+		var existing_rect := Rect2(
+			p.x - box.size.x * 0.5,
+			p.z - box.size.z * 0.5,
+			box.size.x,
+			box.size.z
 		)
-	)
-	ground_body.add_child(ext_cs)
+
+		var next_uncovered: Array[Rect2] = []
+		for rect in uncovered:
+			next_uncovered.append_array(_subtract_rect_xz(rect, existing_rect))
+		uncovered = next_uncovered
+		if uncovered.is_empty():
+			return
+
+	var ext_height := 0.4
+	for i in uncovered.size():
+		var rect := uncovered[i]
+		var ext_box := BoxShape3D.new()
+		ext_box.size = Vector3(rect.size.x, ext_height, rect.size.y)
+
+		var ext_cs := CollisionShape3D.new()
+		ext_cs.name = "SideCorridorGroundExt" if i == 0 else "SideCorridorGroundExt_%d" % i
+		ext_cs.shape = ext_box
+		# Top flush at y = 0.0 so driving feel is unchanged.
+		ext_cs.position = ground_body.to_local(
+			Vector3(
+				rect.position.x + rect.size.x * 0.5,
+				-ext_height * 0.5,
+				rect.position.y + rect.size.y * 0.5
+			)
+		)
+		ground_body.add_child(ext_cs)
+
+func _subtract_rect_xz(a: Rect2, b: Rect2) -> Array[Rect2]:
+	var ax0 := a.position.x
+	var ax1 := a.end.x
+	var az0 := a.position.y
+	var az1 := a.end.y
+
+	var ix0 := maxf(ax0, b.position.x)
+	var ix1 := minf(ax1, b.end.x)
+	var iz0 := maxf(az0, b.position.y)
+	var iz1 := minf(az1, b.end.y)
+
+	if ix1 <= ix0 or iz1 <= iz0:
+		return [a]
+
+	var result: Array[Rect2] = []
+	if ix0 - ax0 > GROUND_RECT_EPS:
+		result.append(Rect2(ax0, az0, ix0 - ax0, az1 - az0))
+	if ax1 - ix1 > GROUND_RECT_EPS:
+		result.append(Rect2(ix1, az0, ax1 - ix1, az1 - az0))
+	if iz0 - az0 > GROUND_RECT_EPS and ix1 - ix0 > GROUND_RECT_EPS:
+		result.append(Rect2(ix0, az0, ix1 - ix0, iz0 - az0))
+	if az1 - iz1 > GROUND_RECT_EPS and ix1 - ix0 > GROUND_RECT_EPS:
+		result.append(Rect2(ix0, iz1, ix1 - ix0, az1 - iz1))
+	return result
 
 func _build_side_road() -> void:
 	var road_root := Node3D.new()

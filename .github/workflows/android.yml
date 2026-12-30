@@ -25,12 +25,12 @@ jobs:
       - name: Build, sign and verify the debug APK
         env:
           WORK_DIR: ${{ runner.temp }}/godot-apk-build
-          APK_PATH: build/t03-debug.apk
+          APK_PATH: build/t04-debug.apk
         run: bash scripts/ci_build_apk.sh
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
         with:
-          name: t03-debug-apk
-          path: build/t03-debug.apk
+          name: t04-debug-apk
+          path: build/t04-debug.apk
           if-no-files-found: error
