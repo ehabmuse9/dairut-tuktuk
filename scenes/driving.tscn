@@ -1,4 +1,4 @@
-[gd_scene load_steps=46 format=3]
+[gd_scene load_steps=47 format=3]
 
 [ext_resource type="Script" path="res://scripts/driving_world.gd" id="1_world"]
 [ext_resource type="Script" path="res://scripts/chase_camera.gd" id="2_cam"]
@@ -10,6 +10,7 @@
 [ext_resource type="FontFile" path="res://assets/fonts/Tajawal-Regular.ttf" id="8_font_tajawal"]
 [ext_resource type="Script" path="res://scripts/fork_geometry.gd" id="ext_fork_geom"]
 [ext_resource type="Script" path="res://scripts/route_controller.gd" id="route_controller"]
+[ext_resource type="Script" path="res://scripts/rival_tuktuk.gd" id="rival_tuktuk"]
 
 [sub_resource type="Environment" id="Env_day"]
 background_mode = 1
@@ -789,3 +790,9 @@ ride_manager_path = NodePath("../RideManager")
 player_path = NodePath("../Tuktuk")
 fork_geometry_path = NodePath("../ForkGeometry")
 rival_tuktuk_path = NodePath("../RivalTuktuk")
+
+[node name="RivalTuktuk" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -95)
+script = ExtResource("rival_tuktuk")
+ride_manager_path = NodePath("../RideManager")
+dropoff_marker_path = NodePath("../DropoffMarker")
