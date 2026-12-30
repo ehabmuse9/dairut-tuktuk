@@ -19,13 +19,15 @@ const COLOR_SIDE := Color(1.0, 0.72, 0.28)
 const COLOR_PLAYER_FIRST := Color(0.32, 0.95, 0.58)
 const COLOR_RIVAL_FIRST := Color(1.0, 0.42, 0.36)
 
+const STACK_PREFIX := "RouteHudRoot/RouteLabelsMargin/RouteLabelsStack/"
+
 @export var ride_manager_path: NodePath = ^"../RideManager"
 @export var route_controller_path: NodePath = ^"../RouteController"
 @export var rival_tuktuk_path: NodePath = ^"../RivalTuktuk"
 @export var player_path: NodePath = ^"../Tuktuk"
-@export var prompt_label_path: NodePath = ^"RouteHudRoot/RoutePromptLabel"
-@export var selected_label_path: NodePath = ^"RouteHudRoot/SelectedRouteLabel"
-@export var outcome_label_path: NodePath = ^"RouteHudRoot/RivalOutcomeLabel"
+@export var prompt_label_path: NodePath = ^"RouteHudRoot/RouteLabelsMargin/RouteLabelsStack/RoutePromptLabel"
+@export var selected_label_path: NodePath = ^"RouteHudRoot/RouteLabelsMargin/RouteLabelsStack/SelectedRouteLabel"
+@export var outcome_label_path: NodePath = ^"RouteHudRoot/RouteLabelsMargin/RouteLabelsStack/RivalOutcomeLabel"
 
 var _ride_manager: Node = null
 var _route_controller: RouteController = null
@@ -103,20 +105,30 @@ func _resolve_nodes() -> void:
 	_player = _resolve_player()
 
 	_hud_root = get_node_or_null("RouteHudRoot") as Control
-	_prompt_label = get_node_or_null(prompt_label_path) as Label
-	_selected_label = get_node_or_null(selected_label_path) as Label
-	_outcome_label = get_node_or_null(outcome_label_path) as Label
+	_prompt_label = _find_label(prompt_label_path, "RoutePromptLabel")
+	_selected_label = _find_label(selected_label_path, "SelectedRouteLabel")
+	_outcome_label = _find_label(outcome_label_path, "RivalOutcomeLabel")
 
 	if _ride_manager == null:
 		push_error("RouteUI: RideManager not found at '%s'" % ride_manager_path)
 	if _route_controller == null:
 		push_error("RouteUI: RouteController not found at '%s'" % route_controller_path)
 	if _prompt_label == null:
-		push_error("RouteUI: RoutePromptLabel not found at '%s'" % prompt_label_path)
+		push_error("RouteUI: RoutePromptLabel not found (export='%s')" % prompt_label_path)
 	if _selected_label == null:
-		push_error("RouteUI: SelectedRouteLabel not found at '%s'" % selected_label_path)
+		push_error("RouteUI: SelectedRouteLabel not found (export='%s')" % selected_label_path)
 	if _outcome_label == null:
-		push_error("RouteUI: RivalOutcomeLabel not found at '%s'" % outcome_label_path)
+		push_error("RouteUI: RivalOutcomeLabel not found (export='%s')" % outcome_label_path)
+
+func _find_label(export_path: NodePath, node_name: String) -> Label:
+	if not export_path.is_empty():
+		var direct: Label = get_node_or_null(export_path) as Label
+		if direct != null:
+			return direct
+	var stacked: Label = get_node_or_null(STACK_PREFIX + node_name) as Label
+	if stacked != null:
+		return stacked
+	return find_child(node_name, true, false) as Label
 
 func _resolve_player() -> Node3D:
 	var node: Node3D = get_node_or_null(player_path) as Node3D
@@ -160,20 +172,31 @@ func _resolve_phase_constants() -> void:
 func _configure_labels() -> void:
 	if _hud_root != null:
 		_hud_root.layout_direction = Control.LAYOUT_DIRECTION_RTL
+	var shared_font: Font = null
+	for lbl: Label in [_prompt_label, _selected_label, _outcome_label]:
+		if lbl != null and lbl.has_theme_font_override("font"):
+			shared_font = lbl.get_theme_font("font")
+			break
 	if _prompt_label != null:
 		_prompt_label.text = PROMPT_TEXT
 		_prompt_label.text_direction = Control.TEXT_DIRECTION_AUTO
 		_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_prompt_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		_prompt_label.add_theme_color_override("font_color", COLOR_PROMPT)
+		if shared_font != null and not _prompt_label.has_theme_font_override("font"):
+			_prompt_label.add_theme_font_override("font", shared_font)
 	if _selected_label != null:
 		_selected_label.text_direction = Control.TEXT_DIRECTION_AUTO
 		_selected_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_selected_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		if shared_font != null and not _selected_label.has_theme_font_override("font"):
+			_selected_label.add_theme_font_override("font", shared_font)
 	if _outcome_label != null:
 		_outcome_label.text_direction = Control.TEXT_DIRECTION_AUTO
 		_outcome_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_outcome_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		if shared_font != null and not _outcome_label.has_theme_font_override("font"):
+			_outcome_label.add_theme_font_override("font", shared_font)
 
 func _enforce_ignore_mouse_filter(node: Node) -> void:
 	if node is Control:

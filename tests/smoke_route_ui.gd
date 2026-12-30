@@ -1,15 +1,12 @@
 extends Node
 
-## Headless smoke test for RouteUI (updated for new top-band offsets clear of DistanceHUD).
+## Headless smoke test for RouteUI (reads global rects after container layout
+## rather than raw offsets, verifying separation below RideUI/DistanceHUD).
 
 const DRIVING_SCENE_PATH := "res://scenes/driving.tscn"
 
-const PROMPT_TOP := 164.0
-const PROMPT_BOTTOM := 208.0
-const SELECTED_TOP := 164.0
-const SELECTED_BOTTOM := 208.0
-const OUTCOME_TOP := 216.0
-const OUTCOME_BOTTOM := 260.0
+const MIN_DISTANCE_HUD_GAP := 8.0
+const MIN_STACK_GAP := 4.0
 
 var _failures: int = 0
 var _checks: int = 0
@@ -87,13 +84,17 @@ func _set_phase(phase: int) -> void:
 		_ride_manager.emit_signal("phase_changed", phase)
 	_route_ui.refresh_ui()
 
+func _settle_layout() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+
 func _run_tests() -> void:
-	_check_layer_font_and_mouse_filter_ignore()
+	await _check_layer_font_and_mouse_filter_ignore()
 	_check_hidden_before_ride_active()
-	_check_prompt_visible_pre_fork()
+	await _check_prompt_visible_pre_fork()
 	_check_prompt_hidden_past_fork_cutoff()
 	_check_selected_route_direct_and_side()
-	_check_outcome_player_first_and_rival_first()
+	await _check_outcome_player_first_and_rival_first()
 	_check_resets_on_new_ride()
 
 	if _failures == 0:
@@ -113,26 +114,52 @@ func _check_layer_font_and_mouse_filter_ignore() -> void:
 	var outcome: Label = _route_ui.get_outcome_label()
 	var distance_hud: Control = _scene.find_child("DistanceHUD", true, false) as Control
 
-	var font_ok: bool = prompt != null and prompt.get_theme_font("font") != null
-	var top_band_ok: bool = (
+	var font_ok: bool = (
 		prompt != null
 		and selected != null
 		and outcome != null
-		and is_equal_approx(prompt.offset_top, PROMPT_TOP)
-		and is_equal_approx(prompt.offset_bottom, PROMPT_BOTTOM)
-		and is_equal_approx(selected.offset_top, SELECTED_TOP)
-		and is_equal_approx(selected.offset_bottom, SELECTED_BOTTOM)
-		and is_equal_approx(outcome.offset_top, OUTCOME_TOP)
-		and is_equal_approx(outcome.offset_bottom, OUTCOME_BOTTOM)
+		and prompt.get_theme_font("font") != null
+		and selected.get_theme_font("font") != null
+		and outcome.get_theme_font("font") != null
 	)
-	if top_band_ok and distance_hud != null:
-		top_band_ok = prompt.offset_top >= distance_hud.offset_bottom + 8.0
 
-	var ok: bool = _route_ui.layer == 3 and ctrls.size() >= 4 and bad_filters.is_empty() and font_ok and top_band_ok
+	var top_band_ok: bool = false
+	var detail_rects: String = ""
+	if prompt != null and selected != null and outcome != null:
+		prompt.visible = true
+		selected.visible = false
+		outcome.visible = false
+		await _settle_layout()
+		var prompt_rect: Rect2 = prompt.get_global_rect()
+
+		prompt.visible = false
+		selected.visible = true
+		outcome.visible = true
+		await _settle_layout()
+		var selected_rect: Rect2 = selected.get_global_rect()
+		var outcome_rect: Rect2 = outcome.get_global_rect()
+
+		var dist_bottom: float = distance_hud.get_global_rect().end.y if distance_hud != null else 148.0
+		top_band_ok = (
+			prompt_rect.position.y >= dist_bottom + MIN_DISTANCE_HUD_GAP
+			and selected_rect.position.y >= dist_bottom + MIN_DISTANCE_HUD_GAP
+			and outcome_rect.position.y >= selected_rect.end.y + MIN_STACK_GAP
+			and prompt_rect.end.y <= 320.0
+			and outcome_rect.end.y <= 360.0
+		)
+		detail_rects = " dist_end=%.1f prompt=%s selected=%s outcome=%s" % [
+			dist_bottom,
+			str(prompt_rect),
+			str(selected_rect),
+			str(outcome_rect),
+		]
+		_route_ui.refresh_ui()
+
+	var ok: bool = _route_ui.layer == 3 and ctrls.size() >= 6 and bad_filters.is_empty() and font_ok and top_band_ok
 	_record(
 		ok,
 		"layer_font_and_mouse_filter_ignore",
-		"layer=%d ctrls=%d bad_filters=%s font=%s top_band=%s" % [_route_ui.layer, ctrls.size(), str(bad_filters), str(font_ok), str(top_band_ok)]
+		"layer=%d ctrls=%d bad_filters=%s font=%s top_band=%s%s" % [_route_ui.layer, ctrls.size(), str(bad_filters), str(font_ok), str(top_band_ok), detail_rects]
 	)
 
 func _collect_controls(node: Node, out_ctrls: Array[Control], bad_filters: Array[String]) -> void:
@@ -155,13 +182,19 @@ func _check_prompt_visible_pre_fork() -> void:
 	if _player != null:
 		_player.global_position = Vector3(0.0, 0.0, -40.0)
 	_set_phase(_phase_active)
+	await _settle_layout()
+	var distance_hud: Control = _scene.find_child("DistanceHUD", true, false) as Control
+	var dist_bottom: float = distance_hud.get_global_rect().end.y if distance_hud != null else 148.0
+	var prompt: Label = _route_ui.get_prompt_label()
+	var below_hud: bool = prompt != null and prompt.get_global_rect().position.y >= dist_bottom + MIN_DISTANCE_HUD_GAP
 	var ok: bool = (
 		_route_ui.is_prompt_visible()
-		and _route_ui.get_prompt_label().text == RouteUI.PROMPT_TEXT
+		and prompt.text == RouteUI.PROMPT_TEXT
+		and below_hud
 		and not _route_ui.is_selected_visible()
 		and not _route_ui.is_outcome_visible()
 	)
-	_record(ok, "prompt_visible_pre_fork", "prompt_vis=%s" % str(_route_ui.is_prompt_visible()))
+	_record(ok, "prompt_visible_pre_fork", "prompt_vis=%s below_hud=%s" % [str(_route_ui.is_prompt_visible()), str(below_hud)])
 
 func _check_prompt_hidden_past_fork_cutoff() -> void:
 	if _player != null:
@@ -193,11 +226,17 @@ func _check_outcome_player_first_and_rival_first() -> void:
 	# Player finishes first (rival has not arrived).
 	_set_phase(_phase_waiting)
 	_set_phase(_phase_active)
+	_route_controller.emit_signal("route_locked", RouteController.Route.DIRECT)
 	_set_phase(_phase_result)
 	_ride_manager.emit_signal("ride_completed", 20)
+	await _settle_layout()
+	var selected_rect: Rect2 = _route_ui.get_selected_label().get_global_rect()
+	var outcome_rect: Rect2 = _route_ui.get_outcome_label().get_global_rect()
+	var stacked_ok: bool = outcome_rect.position.y >= selected_rect.end.y + MIN_STACK_GAP
 	var player_first: bool = (
 		_route_ui.is_outcome_visible()
 		and _route_ui.get_outcome_label().text == RouteUI.PLAYER_FIRST_TEXT
+		and stacked_ok
 	)
 
 	# Rival finishes first via deterministic advance(delta).
@@ -215,7 +254,7 @@ func _check_outcome_player_first_and_rival_first() -> void:
 		and _route_ui.get_outcome_label().text == RouteUI.RIVAL_FIRST_TEXT
 	)
 
-	_record(player_first and rival_first, "outcome_player_first_and_rival_first", "player_first=%s rival_first=%s" % [str(player_first), str(rival_first)])
+	_record(player_first and rival_first, "outcome_player_first_and_rival_first", "player_first=%s rival_first=%s stacked=%s" % [str(player_first), str(rival_first), str(stacked_ok)])
 
 func _check_resets_on_new_ride() -> void:
 	_set_phase(_phase_waiting)
