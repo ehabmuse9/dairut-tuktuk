@@ -42,6 +42,8 @@ func _run() -> void:
 	await _check_second_haggle_is_inert()
 	await _check_chained_rides()
 	await _check_shift_expiry()
+	await _check_offer_abandoned_at_zero()
+	await _check_accepted_ride_finishes_past_zero()
 	_finish()
 
 func _check_contract() -> void:
@@ -125,6 +127,54 @@ func _check_shift_expiry() -> void:
 	_check(ended, "the shift ends when the clock reaches zero", "phase %d" % int(ride.get("trip_phase")))
 	_check(ride.get_instance_id() == manager_id, "the shift end does not reload the scene", "")
 	_check(float(ride.get("shift_remaining")) <= 0.0, "the clock stops at zero", "%.3f" % float(ride.get("shift_remaining")))
+
+## The reviewer's note: the zero-boundary paths were not covered.
+func _fresh_shift() -> void:
+	if int(ride.get("trip_phase")) == 5:
+		ride.call("request_restart_shift")
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+	if int(ride.get("trip_phase")) != 0:
+		ride.call("request_next_ride")
+		await get_tree().physics_frame
+	ride.set("shift_remaining", 180.0)
+
+func _check_offer_abandoned_at_zero() -> void:
+	await _fresh_shift()
+	var total_before: int = int(ride.get("shift_total_fare"))
+	ride.set("haggle_accept_chance", 0.0)
+	await _open_offer()
+	var offered: bool = int(ride.get("trip_phase")) == 1
+	ride.set("shift_remaining", 0.05)
+	var ended: bool = false
+	for i: int in range(40):
+		await get_tree().physics_frame
+		if int(ride.get("trip_phase")) == 5:
+			ended = true
+			break
+	_check(offered, "an offer is open before the clock runs out", "phase %d" % int(ride.get("trip_phase")))
+	_check(ended, "an offer still open at zero is closed by the shift end", "phase %d" % int(ride.get("trip_phase")))
+	_check(int(ride.get("abandoned_offers")) >= 1, "the abandoned offer is counted", "abandoned %d" % int(ride.get("abandoned_offers")))
+	_check(int(ride.get("shift_total_fare")) == total_before, "an abandoned offer pays nothing", "total %d (was %d)" % [int(ride.get("shift_total_fare")), total_before])
+
+func _check_accepted_ride_finishes_past_zero() -> void:
+	await _fresh_shift()
+	var total_before: int = int(ride.get("shift_total_fare"))
+	await _open_offer()
+	ride.call("request_accept_ride")
+	await get_tree().physics_frame
+	var accepted: bool = int(ride.get("trip_phase")) == 3
+	ride.set("shift_remaining", 0.05)
+	for i: int in range(20):
+		await get_tree().physics_frame
+	var still_driving: bool = int(ride.get("trip_phase")) == 3
+	await _complete_ride()
+	var paid: bool = int(ride.get("shift_total_fare")) == total_before + 20
+	var phase_after: int = int(ride.get("trip_phase"))
+	_check(accepted, "a ride accepted before zero starts", "phase %d" % int(ride.get("trip_phase")))
+	_check(still_driving, "an accepted ride keeps driving past zero", "phase %d" % int(ride.get("trip_phase")))
+	_check(paid, "that ride pays its fare", "total %d (was %d)" % [int(ride.get("shift_total_fare")), total_before])
+	_check(phase_after == 5, "the shift result follows that ride without a tap", "phase %d" % phase_after)
 
 func _finish() -> void:
 	if _failures == 0:
