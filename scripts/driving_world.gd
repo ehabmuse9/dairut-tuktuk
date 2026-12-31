@@ -26,8 +26,24 @@ const SIDE_CORRIDOR_MIN_X := -38.0
 const SIDE_CORRIDOR_MAX_X := -7.0
 const SIDE_CORRIDOR_MIN_Z := -206.0
 const SIDE_CORRIDOR_MAX_Z := -104.0
+const PEDESTRIAN_COUNT := 14
+const SHOPKEEPER_COUNT := 8
 
 var _vc_matte_material: StandardMaterial3D
+
+# Preallocated character animation buffers (zero per-frame allocation).
+var _char_heads_mm: MultiMesh
+var _char_torsos_mm: MultiMesh
+var _char_legs_mm: MultiMesh
+var _char_count := 0
+var _char_base_pos: PackedVector3Array = PackedVector3Array()
+var _char_base_yaw: PackedFloat32Array = PackedFloat32Array()
+var _char_scale: PackedFloat32Array = PackedFloat32Array()
+var _char_phase: PackedFloat32Array = PackedFloat32Array()
+var _char_bob_amp: PackedFloat32Array = PackedFloat32Array()
+var _char_sway_rad: PackedFloat32Array = PackedFloat32Array()
+var _char_freq_omega: PackedFloat32Array = PackedFloat32Array()
+var _char_anim_time := 0.0
 
 func _ready() -> void:
 	_build_street_dressing()
@@ -79,7 +95,10 @@ func _clear_driving_touches() -> void:
 		tuktuk.set_brake(false)
 		tuktuk.set_steer(0.0)
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if _char_count > 0:
+		_update_characters(delta)
+
 	if tuktuk == null:
 		return
 	var kmh := roundi(absf(tuktuk.speed) * 3.6)
@@ -90,6 +109,42 @@ func _process(_delta: float) -> void:
 		"ON" if brake_button.is_held else "OFF",
 		tuktuk.steer_smoothed,
 	]
+
+func _update_characters(delta: float) -> void:
+	if _char_heads_mm == null or _char_torsos_mm == null or _char_legs_mm == null:
+		return
+	_char_anim_time += delta
+	var count := mini(
+		_char_count,
+		mini(_char_heads_mm.instance_count, mini(_char_torsos_mm.instance_count, _char_legs_mm.instance_count))
+	)
+	for i in count:
+		var base := _char_base_pos[i]
+		if absf(base.x) < 5.5:
+			continue
+		var phase := _char_anim_time * _char_freq_omega[i] + _char_phase[i]
+		var bob := sin(phase) * _char_bob_amp[i]
+		var sway := sin(phase * 0.5) * _char_sway_rad[i]
+		var s := _char_scale[i]
+		var yaw := _char_base_yaw[i]
+		var yaw_basis := Basis.IDENTITY.rotated(Vector3.UP, yaw)
+		var scale_basis := Basis.IDENTITY.scaled(Vector3(s, s, s))
+
+		var leg_basis := yaw_basis * scale_basis
+		_char_legs_mm.set_instance_transform(
+			i,
+			Transform3D(leg_basis, Vector3(base.x, 0.36 * s, base.z))
+		)
+
+		var body_basis := yaw_basis * Basis.IDENTITY.rotated(Vector3.FORWARD, sway) * scale_basis
+		_char_torsos_mm.set_instance_transform(
+			i,
+			Transform3D(body_basis, Vector3(base.x, 1.01 * s + bob, base.z))
+		)
+		_char_heads_mm.set_instance_transform(
+			i,
+			Transform3D(body_basis, Vector3(base.x, 1.46 * s + bob * 1.15, base.z))
+		)
 
 func _get_vc_matte_material() -> StandardMaterial3D:
 	if _vc_matte_material == null:
@@ -158,7 +213,7 @@ func _create_multimesh_instance(
 	return inst
 
 ## Road markings, painted kerbs, ground verges, streetlamps, trees, utility
-## poles/wires, buildings, shopfronts, and atmosphere are built here.
+## poles/wires, buildings, shopfronts, characters, and atmosphere are built here.
 func _build_street_dressing() -> void:
 	var dressing_root := Node3D.new()
 	dressing_root.name = "T05Dressing"
@@ -170,6 +225,7 @@ func _build_street_dressing() -> void:
 	_build_utility_lines(dressing_root)
 	_build_buildings(dressing_root)
 	_build_shops(dressing_root)
+	_build_characters(dressing_root)
 	_build_atmosphere(dressing_root)
 
 func _build_road_markings(parent: Node3D) -> void:
@@ -928,12 +984,6 @@ func _build_shops(parent: Node3D) -> void:
 		Color(0.16, 0.34, 0.55), # blue
 		Color(0.80, 0.62, 0.18), # yellow
 	]
-	var awning_names: Array[String] = [
-		"AwningsRed",
-		"AwningsGreen",
-		"AwningsBlue",
-		"AwningsYellow",
-	]
 	var stripe_white := Color(0.95, 0.93, 0.88)
 
 	# 10 shops: 7 on the right, 3 on the left (clear of fork corridor).
@@ -954,8 +1004,10 @@ func _build_shops(parent: Node3D) -> void:
 	var fixture_transforms: Array[Transform3D] = []
 	var fixture_colors: Array[Color] = []
 
-	var awning_xfs: Array = [[], [], [], []]
-	var awning_cols: Array = [[], [], [], []]
+	# Consolidate all four striped awning colours into one vertex-coloured MultiMesh
+	# so adding the three character MultiMeshes keeps total MultiMeshInstance3D <= 24.
+	var awning_transforms: Array[Transform3D] = []
+	var awning_cols: Array[Color] = []
 
 	var opening_scale := Vector3(0.09, 2.2, 3.2)
 	var counter_scale := Vector3(0.5, 0.9, 2.8)
@@ -1013,16 +1065,13 @@ func _build_shops(parent: Node3D) -> void:
 		var awning_center := Vector3(side * (facade_x_abs - 0.7), 2.7, z_center)
 		if not _intersects_side_corridor(awning_center, Vector3(0.7, 0.0, 2.0)):
 			var tilt_basis := Basis.IDENTITY.rotated(Vector3.BACK, side * deg_to_rad(14.0))
-			var slab_xf := Transform3D(tilt_basis * slab_scale_basis, awning_center)
-			var a_xfs: Array = awning_xfs[awning_idx]
-			var a_cols: Array = awning_cols[awning_idx]
-			a_xfs.append(slab_xf)
-			a_cols.append(awning_colors[awning_idx])
+			awning_transforms.append(Transform3D(tilt_basis * slab_scale_basis, awning_center))
+			awning_cols.append(awning_colors[awning_idx])
 			for sz: float in stripe_z_offsets:
 				var st_pos := awning_center + tilt_basis * Vector3(0.0, 0.015, sz)
 				if not _intersects_side_corridor(st_pos, Vector3(0.71, 0.0, 0.18)):
-					a_xfs.append(Transform3D(tilt_basis * stripe_scale_basis, st_pos))
-					a_cols.append(stripe_white)
+					awning_transforms.append(Transform3D(tilt_basis * stripe_scale_basis, st_pos))
+					awning_cols.append(stripe_white)
 
 		# Sign board (3.6 x 0.6 m at y = 3.35 m). At z = -60, mount just outside the floor-1 balcony rail.
 		var use_dark_board := i % 2 == 1
@@ -1069,23 +1118,202 @@ func _build_shops(parent: Node3D) -> void:
 			fixture_colors
 		)
 	)
-
-	for a_idx in awning_names.size():
-		var typed_xfs: Array[Transform3D] = []
-		var typed_cols: Array[Color] = []
-		for xf in awning_xfs[a_idx]:
-			typed_xfs.append(xf)
-		for col in awning_cols[a_idx]:
-			typed_cols.append(col)
-		shop_props.add_child(
-			_create_multimesh_instance(
-				awning_names[a_idx],
-				unit_vc_mesh,
-				typed_xfs,
-				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-				typed_cols
-			)
+	shop_props.add_child(
+		_create_multimesh_instance(
+			"Awnings",
+			unit_vc_mesh,
+			awning_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+			awning_cols
 		)
+	)
+
+func _build_characters(parent: Node3D) -> void:
+	var chars_root := Node3D.new()
+	chars_root.name = "Characters"
+	parent.add_child(chars_root)
+
+	var vc_mat := _get_vc_matte_material()
+
+	var skin_colors: Array[Color] = [
+		Color(0.76, 0.56, 0.40),
+		Color(0.68, 0.48, 0.34),
+		Color(0.60, 0.42, 0.28),
+		Color(0.80, 0.62, 0.46),
+	]
+	var ped_torso_colors: Array[Color] = [
+		Color(0.86, 0.84, 0.78),
+		Color(0.24, 0.38, 0.54),
+		Color(0.58, 0.28, 0.22),
+		Color(0.32, 0.46, 0.34),
+		Color(0.68, 0.58, 0.42),
+		Color(0.28, 0.30, 0.34),
+		Color(0.76, 0.60, 0.26),
+	]
+	var ped_leg_colors: Array[Color] = [
+		Color(0.18, 0.22, 0.30),
+		Color(0.24, 0.22, 0.20),
+		Color(0.34, 0.26, 0.20),
+		Color(0.82, 0.80, 0.74),
+	]
+	var keeper_torso_colors: Array[Color] = [
+		Color(0.88, 0.86, 0.82),
+		Color(0.20, 0.44, 0.32),
+		Color(0.22, 0.36, 0.56),
+		Color(0.62, 0.24, 0.18),
+	]
+	var keeper_leg_colors: Array[Color] = [
+		Color(0.18, 0.18, 0.20),
+		Color(0.24, 0.22, 0.18),
+	]
+
+	# 14 pedestrians: 7 right, 7 left (split around the fork corridor), all abs(x) >= 5.5.
+	var ped_defs: Array = [
+		[1.0, -20.0], [1.0, -44.0], [1.0, -68.0], [1.0, -92.0],
+		[1.0, -116.0], [1.0, -140.0], [1.0, -164.0],
+		[-1.0, -20.0], [-1.0, -44.0], [-1.0, -68.0], [-1.0, -92.0],
+		[-1.0, -220.0], [-1.0, -244.0], [-1.0, -268.0],
+	]
+	# 8 shopkeepers: 6 right, 2 left (clear of the fork corridor), all abs(x) >= 5.5.
+	var keeper_defs: Array = [
+		[1.0, -28.0], [1.0, -60.0], [1.0, -92.0],
+		[1.0, -124.0], [1.0, -156.0], [1.0, -188.0],
+		[-1.0, -28.0], [-1.0, -60.0],
+	]
+
+	var char_half := Vector3(0.3, 0.0, 0.3)
+	var ped_x_abs := 8.0
+	var keeper_x_abs := 11.7
+	var ped_omega := TAU * 0.6
+	var keeper_omega := TAU * 0.25
+	var ped_sway := deg_to_rad(2.0)
+	var keeper_sway := deg_to_rad(1.2)
+
+	var head_colors: Array[Color] = []
+	var torso_colors: Array[Color] = []
+	var leg_colors: Array[Color] = []
+	var head_transforms: Array[Transform3D] = []
+	var torso_transforms: Array[Transform3D] = []
+	var leg_transforms: Array[Transform3D] = []
+
+	_char_base_pos.clear()
+	_char_base_yaw.clear()
+	_char_scale.clear()
+	_char_phase.clear()
+	_char_bob_amp.clear()
+	_char_sway_rad.clear()
+	_char_freq_omega.clear()
+
+	for i in ped_defs.size():
+		var def: Array = ped_defs[i]
+		var side: float = def[0]
+		var z_pos: float = def[1]
+		var c_pos := Vector3(side * ped_x_abs, 0.0, z_pos)
+		if absf(c_pos.x) < 5.5 or _intersects_side_corridor(c_pos, char_half):
+			continue
+		var c_yaw := 0.0 if i % 2 == 0 else PI
+		var c_scale := 0.94 + float(i % 5) * 0.035
+		var c_phase := float(i) * 0.9
+		var c_bob := sin(c_phase) * 0.03
+		var c_sway := sin(c_phase * 0.5) * ped_sway
+		var yaw_basis := Basis.IDENTITY.rotated(Vector3.UP, c_yaw)
+		var scale_basis := Basis.IDENTITY.scaled(Vector3(c_scale, c_scale, c_scale))
+		var body_basis := yaw_basis * Basis.IDENTITY.rotated(Vector3.FORWARD, c_sway) * scale_basis
+
+		_char_base_pos.append(c_pos)
+		_char_base_yaw.append(c_yaw)
+		_char_scale.append(c_scale)
+		_char_phase.append(c_phase)
+		_char_bob_amp.append(0.03)
+		_char_sway_rad.append(ped_sway)
+		_char_freq_omega.append(ped_omega)
+		head_colors.append(skin_colors[i % skin_colors.size()])
+		torso_colors.append(ped_torso_colors[i % ped_torso_colors.size()])
+		leg_colors.append(ped_leg_colors[i % ped_leg_colors.size()])
+		leg_transforms.append(Transform3D(yaw_basis * scale_basis, Vector3(c_pos.x, 0.36 * c_scale, c_pos.z)))
+		torso_transforms.append(Transform3D(body_basis, Vector3(c_pos.x, 1.01 * c_scale + c_bob, c_pos.z)))
+		head_transforms.append(Transform3D(body_basis, Vector3(c_pos.x, 1.46 * c_scale + c_bob * 1.15, c_pos.z)))
+
+	for i in keeper_defs.size():
+		var def: Array = keeper_defs[i]
+		var side: float = def[0]
+		var z_pos: float = def[1]
+		var c_pos := Vector3(side * keeper_x_abs, 0.0, z_pos)
+		if absf(c_pos.x) < 5.5 or _intersects_side_corridor(c_pos, char_half):
+			continue
+		var c_yaw := -side * PI * 0.5
+		var c_scale := 0.96 + float(i % 4) * 0.03
+		var c_phase := float(i) * 1.15
+		var c_bob := sin(c_phase) * 0.01
+		var c_sway := sin(c_phase * 0.5) * keeper_sway
+		var yaw_basis := Basis.IDENTITY.rotated(Vector3.UP, c_yaw)
+		var scale_basis := Basis.IDENTITY.scaled(Vector3(c_scale, c_scale, c_scale))
+		var body_basis := yaw_basis * Basis.IDENTITY.rotated(Vector3.FORWARD, c_sway) * scale_basis
+
+		_char_base_pos.append(c_pos)
+		_char_base_yaw.append(c_yaw)
+		_char_scale.append(c_scale)
+		_char_phase.append(c_phase)
+		_char_bob_amp.append(0.01)
+		_char_sway_rad.append(keeper_sway)
+		_char_freq_omega.append(keeper_omega)
+		head_colors.append(skin_colors[(i + 1) % skin_colors.size()])
+		torso_colors.append(keeper_torso_colors[i % keeper_torso_colors.size()])
+		leg_colors.append(keeper_leg_colors[i % keeper_leg_colors.size()])
+		leg_transforms.append(Transform3D(yaw_basis * scale_basis, Vector3(c_pos.x, 0.36 * c_scale, c_pos.z)))
+		torso_transforms.append(Transform3D(body_basis, Vector3(c_pos.x, 1.01 * c_scale + c_bob, c_pos.z)))
+		head_transforms.append(Transform3D(body_basis, Vector3(c_pos.x, 1.46 * c_scale + c_bob * 1.15, c_pos.z)))
+
+	_char_count = _char_base_pos.size()
+
+	var head_mesh := SphereMesh.new()
+	head_mesh.radius = 0.13
+	head_mesh.height = 0.26
+	head_mesh.radial_segments = 8
+	head_mesh.rings = 4
+	head_mesh.material = vc_mat
+
+	var torso_mesh := CapsuleMesh.new()
+	torso_mesh.radius = 0.17
+	torso_mesh.height = 0.62
+	torso_mesh.radial_segments = 6
+	torso_mesh.rings = 2
+	torso_mesh.material = vc_mat
+
+	var legs_mesh := BoxMesh.new()
+	legs_mesh.size = Vector3(0.26, 0.72, 0.18)
+	legs_mesh.material = vc_mat
+
+	var heads_inst := _create_multimesh_instance(
+		"CharacterHeads",
+		head_mesh,
+		head_transforms,
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+		head_colors
+	)
+	var torsos_inst := _create_multimesh_instance(
+		"CharacterTorsos",
+		torso_mesh,
+		torso_transforms,
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+		torso_colors
+	)
+	var legs_inst := _create_multimesh_instance(
+		"CharacterLegs",
+		legs_mesh,
+		leg_transforms,
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+		leg_colors
+	)
+
+	chars_root.add_child(heads_inst)
+	chars_root.add_child(torsos_inst)
+	chars_root.add_child(legs_inst)
+
+	_char_heads_mm = heads_inst.multimesh
+	_char_torsos_mm = torsos_inst.multimesh
+	_char_legs_mm = legs_inst.multimesh
+	_char_anim_time = 0.0
 
 func _build_atmosphere(parent: Node3D) -> void:
 	var env_node: WorldEnvironment = null

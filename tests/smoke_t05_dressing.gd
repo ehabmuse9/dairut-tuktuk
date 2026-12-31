@@ -41,6 +41,7 @@ func _run() -> void:
 	_test_part2_counts()
 	_test_part3_shops()
 	_test_part4_street_furniture()
+	await _test_part5_characters()
 	_finish()
 
 func _find_by_name(root: Node, wanted: String) -> Node:
@@ -178,6 +179,36 @@ func _test_part4_street_furniture() -> void:
 	_assert(wires >= 30 and wires <= 60, "wires 30-60 (got %d)" % wires)
 	var trunks: int = _multimesh_count("TreeTrunks")
 	_assert(trunks >= 10 and trunks <= 32, "tree trunks 10-32 (got %d)" % trunks)
+
+func _test_part5_characters() -> void:
+	# NOTE: MultiMesh instance transforms do not round-trip in headless Godot 4.8
+	# (set_instance_transform then get_instance_transform returns zero even for a
+	# bare MultiMesh), so the placement is asserted from the world's own character
+	# placement data instead of from the MultiMesh buffer.
+	var heads: int = _multimesh_count("CharacterHeads")
+	var torsos: int = _multimesh_count("CharacterTorsos")
+	var legs: int = _multimesh_count("CharacterLegs")
+	_assert(heads >= 18 and heads <= 26, "character heads 18-26 (got %d)" % heads)
+	_assert(heads == torsos and torsos == legs, "character parts match (%d/%d/%d)" % [heads, torsos, legs])
+
+	var world: Node = _find_by_name(_scene, "DrivingWorld")
+	var placed: Array = []
+	if world != null:
+		var raw: Variant = world.get("_char_base_pos")
+		if raw is PackedVector3Array:
+			for v: Vector3 in (raw as PackedVector3Array):
+				placed.append(v)
+		elif raw is Array:
+			placed = raw as Array
+	_assert(placed.size() == heads, "placement data covers every character (%d of %d)" % [placed.size(), heads])
+	var off_road: bool = placed.size() > 0
+	var worst_x: float = 999.0
+	for v: Variant in placed:
+		var p: Vector3 = v as Vector3
+		worst_x = minf(worst_x, absf(p.x))
+		if absf(p.x) < 5.5:
+			off_road = false
+	_assert(off_road, "every character stands off the road (nearest |x| = %.2f)" % worst_x)
 
 func _assert(condition: bool, label: String) -> void:
 	if condition:
