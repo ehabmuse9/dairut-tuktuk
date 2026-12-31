@@ -39,6 +39,7 @@ func _run() -> void:
 	_test_material_budget()
 	_test_world_still_intact()
 	_test_part2_counts()
+	_test_part3_shops()
 	_finish()
 
 func _find_by_name(root: Node, wanted: String) -> Node:
@@ -142,6 +143,32 @@ func _test_part2_counts() -> void:
 
 	var balconies: int = _multimesh_count("BalconySlabs")
 	_assert(balconies >= 14 and balconies <= 22, "balcony slabs 14-22 (got %d)" % balconies)
+
+func _collect_labels(root: Node, found: Array[Label3D]) -> void:
+	for child: Node in root.get_children():
+		if child is Label3D:
+			found.append(child as Label3D)
+		_collect_labels(child, found)
+
+func _test_part3_shops() -> void:
+	var shops: Node = _find_by_name(_scene, "Shops")
+	var shop_nodes: int = shops.get_child_count() if shops != null else 0
+	_assert(shop_nodes >= 8 and shop_nodes <= 12, "shop nodes 8-12 (got %d)" % shop_nodes)
+
+	var labels: Array[Label3D] = []
+	if shops != null:
+		_collect_labels(shops, labels)
+	_assert(labels.size() >= 8 and labels.size() <= 12, "shop signs 8-12 (got %d)" % labels.size())
+
+	var all_named: bool = labels.size() > 0
+	var font_ok: bool = true
+	for l: Label3D in labels:
+		if l.text.strip_edges().is_empty():
+			all_named = false
+		if l.font == null:
+			font_ok = false
+	_assert(all_named, "every shop sign has text")
+	_assert(font_ok, "every shop sign uses a font resource (the shipped Arabic-capable one)")
 
 func _assert(condition: bool, label: String) -> void:
 	if condition:

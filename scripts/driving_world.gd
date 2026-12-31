@@ -99,6 +99,40 @@ func _get_vc_matte_material() -> StandardMaterial3D:
 		_vc_matte_material.roughness = 0.9
 	return _vc_matte_material
 
+func _resolve_existing_font() -> Font:
+	for root_name in ["RideUI", "HUD"]:
+		var ui_root := get_node_or_null(root_name)
+		if ui_root == null:
+			continue
+		var nodes := ui_root.find_children("*", "Control", true, false)
+		if ui_root is Control:
+			nodes.push_front(ui_root)
+		for node in nodes:
+			var ctrl := node as Control
+			if ctrl == null:
+				continue
+			if ctrl.has_theme_font_override("font"):
+				var override_font := ctrl.get_theme_font("font")
+				if override_font != null:
+					return override_font
+			if ctrl is Label:
+				var lbl := ctrl as Label
+				if lbl.label_settings != null and lbl.label_settings.font != null:
+					return lbl.label_settings.font
+			if ctrl.theme != null and ctrl.theme.default_font != null:
+				return ctrl.theme.default_font
+
+	var project_theme := ThemeDB.get_project_theme()
+	if project_theme != null and project_theme.default_font != null:
+		return project_theme.default_font
+
+	if speed_label != null:
+		var label_font := speed_label.get_theme_font("font")
+		if label_font != null:
+			return label_font
+
+	return ThemeDB.fallback_font
+
 func _create_multimesh_instance(
 	node_name: String,
 	mesh: Mesh,
@@ -123,8 +157,8 @@ func _create_multimesh_instance(
 	inst.cast_shadow = shadow_mode
 	return inst
 
-## Road markings, painted kerbs, ground verges, streetlamps, trees, and
-## buildings are built from primitives here to keep the scene file readable.
+## Road markings, painted kerbs, ground verges, streetlamps, trees, buildings,
+## and shopfronts are built from primitives here to keep the scene file readable.
 func _build_street_dressing() -> void:
 	var dressing_root := Node3D.new()
 	dressing_root.name = "T05Dressing"
@@ -135,6 +169,7 @@ func _build_street_dressing() -> void:
 	_build_ground_detail(dressing_root)
 	_build_roadside_props(dressing_root)
 	_build_buildings(dressing_root)
+	_build_shops(dressing_root)
 
 func _build_road_markings(parent: Node3D) -> void:
 	var dashes := Node3D.new()
@@ -190,7 +225,7 @@ func _build_painted_kerbs(parent: Node3D) -> void:
 
 	var segment_spacing := 6.0
 	var count_per_side := 67
-	var total := count_per_side * 2
+	var total := count_per_side * 4
 
 	var kerb_mesh := BoxMesh.new()
 	kerb_mesh.size = Vector3(0.42, 0.29, 2.8)
@@ -199,47 +234,35 @@ func _build_painted_kerbs(parent: Node3D) -> void:
 	var amber_color := Color(0.88, 0.68, 0.2)
 	var cream_color := Color(0.88, 0.86, 0.8)
 
-	var amber_transforms: Array[Transform3D] = []
-	var amber_colors: Array[Color] = []
-	var cream_transforms: Array[Transform3D] = []
-	var cream_colors: Array[Color] = []
-	amber_transforms.resize(total)
-	amber_colors.resize(total)
-	cream_transforms.resize(total)
-	cream_colors.resize(total)
+	var kerb_transforms: Array[Transform3D] = []
+	var kerb_colors: Array[Color] = []
+	kerb_transforms.resize(total)
+	kerb_colors.resize(total)
 
 	var idx := 0
 	for side: float in [-1.0, 1.0]:
 		for i in count_per_side:
 			var z_base := 6.0 - float(i) * segment_spacing
-			amber_transforms[idx] = Transform3D(
+			kerb_transforms[idx] = Transform3D(
 				Basis.IDENTITY,
 				Vector3(side * 4.75, 0.145, z_base)
 			)
-			amber_colors[idx] = amber_color
-			cream_transforms[idx] = Transform3D(
+			kerb_colors[idx] = amber_color
+			idx += 1
+			kerb_transforms[idx] = Transform3D(
 				Basis.IDENTITY,
 				Vector3(side * 4.75, 0.145, z_base - 3.0)
 			)
-			cream_colors[idx] = cream_color
+			kerb_colors[idx] = cream_color
 			idx += 1
 
 	kerbs.add_child(
 		_create_multimesh_instance(
-			"AmberKerbs",
+			"Kerbs",
 			kerb_mesh,
-			amber_transforms,
+			kerb_transforms,
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			amber_colors
-		)
-	)
-	kerbs.add_child(
-		_create_multimesh_instance(
-			"CreamKerbs",
-			kerb_mesh,
-			cream_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			cream_colors
+			kerb_colors
 		)
 	)
 
@@ -280,24 +303,16 @@ func _build_ground_detail(parent: Node3D) -> void:
 		v_inst.position = Vector3(-10.25, -0.015, (span.x + span.y) * 0.5)
 		detail.add_child(v_inst)
 
-	var vc_mat := _get_vc_matte_material()
-
-	var soil_mesh := BoxMesh.new()
-	soil_mesh.size = Vector3(1.0, 0.012, 1.0)
-	soil_mesh.material = vc_mat
-
-	var sand_mesh := BoxMesh.new()
-	sand_mesh.size = Vector3(1.0, 0.016, 1.0)
-	sand_mesh.material = vc_mat
+	var patch_mesh := BoxMesh.new()
+	patch_mesh.size = Vector3(1.0, 0.012, 1.0)
+	patch_mesh.material = _get_vc_matte_material()
 
 	var soil_color := Color(0.36, 0.29, 0.2)
 	var sand_color := Color(0.55, 0.45, 0.3)
 
 	var patch_count := 80
-	var soil_transforms: Array[Transform3D] = []
-	var soil_colors: Array[Color] = []
-	var sand_transforms: Array[Transform3D] = []
-	var sand_colors: Array[Color] = []
+	var patch_transforms: Array[Transform3D] = []
+	var patch_colors: Array[Color] = []
 
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 42
@@ -308,33 +323,26 @@ func _build_ground_detail(parent: Node3D) -> void:
 		var sz_a := rng.randf_range(6.0, 22.0)
 		var p_a := Vector3(side_a * rng.randf_range(16.0, 95.0), -0.024, rng.randf_range(-420.0, 40.0))
 		if not _intersects_side_corridor(p_a, Vector3(sx_a * 0.5, 0.0, sz_a * 0.5)):
-			soil_transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_a, 1.0, sz_a)), p_a))
-			soil_colors.append(soil_color)
+			patch_transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_a, 1.0, sz_a)), p_a))
+			patch_colors.append(soil_color)
 
 		var side_b := 1.0 if i % 2 == 0 else -1.0
 		var sx_b := rng.randf_range(4.0, 16.0)
 		var sz_b := rng.randf_range(5.0, 18.0)
 		var p_b := Vector3(side_b * rng.randf_range(15.0, 90.0), -0.02, rng.randf_range(-420.0, 40.0))
 		if not _intersects_side_corridor(p_b, Vector3(sx_b * 0.5, 0.0, sz_b * 0.5)):
-			sand_transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_b, 1.0, sz_b)), p_b))
-			sand_colors.append(sand_color)
+			patch_transforms.append(
+				Transform3D(Basis.IDENTITY.scaled(Vector3(sx_b, 0.016 / 0.012, sz_b)), p_b)
+			)
+			patch_colors.append(sand_color)
 
 	detail.add_child(
 		_create_multimesh_instance(
-			"SoilPatches",
-			soil_mesh,
-			soil_transforms,
+			"GroundPatches",
+			patch_mesh,
+			patch_transforms,
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			soil_colors
-		)
-	)
-	detail.add_child(
-		_create_multimesh_instance(
-			"SandPatches",
-			sand_mesh,
-			sand_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			sand_colors
+			patch_colors
 		)
 	)
 
@@ -416,30 +424,23 @@ func _build_roadside_props(parent: Node3D) -> void:
 	trunk_mesh.radial_segments = 6
 	trunk_mesh.material = vc_mat
 
-	var canopy_mesh_a := SphereMesh.new()
-	canopy_mesh_a.radius = 1.45
-	canopy_mesh_a.height = 2.5
-	canopy_mesh_a.radial_segments = 8
-	canopy_mesh_a.rings = 4
-	canopy_mesh_a.material = vc_mat
-
-	var canopy_mesh_b := SphereMesh.new()
-	canopy_mesh_b.radius = 1.3
-	canopy_mesh_b.height = 2.2
-	canopy_mesh_b.radial_segments = 8
-	canopy_mesh_b.rings = 4
-	canopy_mesh_b.material = vc_mat
+	var canopy_mesh := SphereMesh.new()
+	canopy_mesh.radius = 1.0
+	canopy_mesh.height = 2.0
+	canopy_mesh.radial_segments = 8
+	canopy_mesh.rings = 4
+	canopy_mesh.material = vc_mat
 
 	var trunk_color := Color(0.36, 0.25, 0.16)
 	var canopy_color_a := Color(0.28, 0.42, 0.2)
 	var canopy_color_b := Color(0.34, 0.46, 0.22)
+	var canopy_scale_a := Vector3(1.45, 1.25, 1.45)
+	var canopy_scale_b := Vector3(1.3, 1.1, 1.3)
 
 	var trunk_transforms: Array[Transform3D] = []
 	var trunk_colors: Array[Color] = []
-	var canopy_a_transforms: Array[Transform3D] = []
-	var canopy_a_colors: Array[Color] = []
-	var canopy_b_transforms: Array[Transform3D] = []
-	var canopy_b_colors: Array[Color] = []
+	var canopy_transforms: Array[Transform3D] = []
+	var canopy_colors: Array[Color] = []
 
 	var tree_pairs := 14
 	for i in tree_pairs:
@@ -452,13 +453,13 @@ func _build_roadside_props(parent: Node3D) -> void:
 
 			trunk_transforms.append(Transform3D(Basis.IDENTITY, tree_pos))
 			trunk_colors.append(trunk_color)
-			var canopy_xf := Transform3D(Basis.IDENTITY, Vector3(side * 9.8, 3.0, z_pos + offset_z))
+			var canopy_pos := Vector3(side * 9.8, 3.0, z_pos + offset_z)
 			if (i + int(side > 0.0)) % 2 == 0:
-				canopy_a_transforms.append(canopy_xf)
-				canopy_a_colors.append(canopy_color_a)
+				canopy_transforms.append(Transform3D(Basis.IDENTITY.scaled(canopy_scale_a), canopy_pos))
+				canopy_colors.append(canopy_color_a)
 			else:
-				canopy_b_transforms.append(canopy_xf)
-				canopy_b_colors.append(canopy_color_b)
+				canopy_transforms.append(Transform3D(Basis.IDENTITY.scaled(canopy_scale_b), canopy_pos))
+				canopy_colors.append(canopy_color_b)
 
 	props.add_child(
 		_create_multimesh_instance(
@@ -471,20 +472,11 @@ func _build_roadside_props(parent: Node3D) -> void:
 	)
 	props.add_child(
 		_create_multimesh_instance(
-			"TreeCanopiesA",
-			canopy_mesh_a,
-			canopy_a_transforms,
+			"TreeCanopies",
+			canopy_mesh,
+			canopy_transforms,
 			GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
-			canopy_a_colors
-		)
-	)
-	props.add_child(
-		_create_multimesh_instance(
-			"TreeCanopiesB",
-			canopy_mesh_b,
-			canopy_b_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
-			canopy_b_colors
+			canopy_colors
 		)
 	)
 
@@ -807,3 +799,236 @@ func _build_buildings(parent: Node3D) -> void:
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		)
 	)
+
+func _build_shops(parent: Node3D) -> void:
+	var shops_root := Node3D.new()
+	shops_root.name = "Shops"
+	parent.add_child(shops_root)
+
+	var shop_props := Node3D.new()
+	shop_props.name = "ShopProps"
+	parent.add_child(shop_props)
+
+	var vc_mat := _get_vc_matte_material()
+	var sign_font := _resolve_existing_font()
+
+	var sign_cream_color := Color(0.92, 0.86, 0.72)
+	var sign_dark_color := Color(0.12, 0.10, 0.08)
+
+	var sign_cream_mat := StandardMaterial3D.new()
+	sign_cream_mat.albedo_color = sign_cream_color
+	sign_cream_mat.roughness = 0.78
+
+	var sign_dark_mat := StandardMaterial3D.new()
+	sign_dark_mat.albedo_color = sign_dark_color
+	sign_dark_mat.roughness = 0.78
+
+	var sign_cream_mesh := BoxMesh.new()
+	sign_cream_mesh.size = Vector3(0.08, 0.6, 3.6)
+	sign_cream_mesh.material = sign_cream_mat
+
+	var sign_dark_mesh := BoxMesh.new()
+	sign_dark_mesh.size = Vector3(0.08, 0.6, 3.6)
+	sign_dark_mesh.material = sign_dark_mat
+
+	var opening_color := Color(0.05, 0.04, 0.04)
+	var counter_colors: Array[Color] = [
+		Color(0.42, 0.28, 0.16),
+		Color(0.50, 0.46, 0.38),
+	]
+	var crate_colors: Array[Color] = [
+		Color(0.36, 0.24, 0.14),
+		Color(0.16, 0.34, 0.58),
+		Color(0.18, 0.42, 0.24),
+		Color(0.62, 0.18, 0.14),
+	]
+	var awning_colors: Array[Color] = [
+		Color(0.70, 0.16, 0.12), # red
+		Color(0.16, 0.40, 0.22), # green
+		Color(0.16, 0.34, 0.55), # blue
+		Color(0.80, 0.62, 0.18), # yellow
+	]
+	var awning_names: Array[String] = [
+		"AwningsRed",
+		"AwningsGreen",
+		"AwningsBlue",
+		"AwningsYellow",
+	]
+	var stripe_white := Color(0.95, 0.93, 0.88)
+
+	# 10 shops: 7 on the right, 3 on the left (clear of fork corridor).
+	var shop_defs: Array = [
+		[1.0, -28.0, "كشري", 0],
+		[1.0, -60.0, "مخبز", 1],
+		[1.0, -92.0, "بقالة", 2],
+		[1.0, -124.0, "موبايلات", 3],
+		[1.0, -156.0, "قهوة", 0],
+		[1.0, -188.0, "خياط", 1],
+		[1.0, -212.0, "صيدلية", 2],
+		[-1.0, -28.0, "فول وطعمية", 3],
+		[-1.0, -60.0, "بقالة", 0],
+		[-1.0, -92.0, "مخبز", 1],
+	]
+
+	var facade_x_abs := 12.5
+	var opening_transforms: Array[Transform3D] = []
+	var opening_colors: Array[Color] = []
+	var counter_transforms: Array[Transform3D] = []
+	var counter_cols: Array[Color] = []
+	var crate_transforms: Array[Transform3D] = []
+	var crate_cols: Array[Color] = []
+
+	var awning_xfs: Array = [[], [], [], []]
+	var awning_cols: Array = [[], [], [], []]
+
+	var crate_z_offsets: Array[float] = [-1.65, -1.25, 1.55]
+	var crate_scales: Array[Vector3] = [
+		Vector3(0.45, 0.36, 0.45),
+		Vector3(0.42, 0.44, 0.42),
+		Vector3(0.48, 0.38, 0.46),
+	]
+	var stripe_z_offsets: Array[float] = [-1.1, 0.0, 1.1]
+
+	for i in shop_defs.size():
+		var def: Array = shop_defs[i]
+		var side: float = def[0]
+		var z_center: float = def[1]
+		var label_text: String = def[2]
+		var awning_idx: int = def[3]
+
+		var shop_pos := Vector3(side * facade_x_abs, 0.0, z_center)
+		if _intersects_side_corridor(shop_pos, Vector3(1.4, 0.0, 2.0)):
+			continue
+
+		var shop_node := Node3D.new()
+		shop_node.name = "Shop_%d" % i
+		shop_node.position = shop_pos
+		shops_root.add_child(shop_node)
+
+		# Dark opening: 3.2 m wide, 2.2 m high, proud of the facade so it never z-fights.
+		var open_pos := Vector3(side * (facade_x_abs - 0.085), 1.1, z_center)
+		if not _intersects_side_corridor(open_pos, Vector3(0.045, 0.0, 1.6)):
+			opening_transforms.append(Transform3D(Basis.IDENTITY, open_pos))
+			opening_colors.append(opening_color)
+
+		# Counter: 2.8 x 0.9 x 0.5 m at y = 0.45.
+		var counter_pos := Vector3(side * (facade_x_abs - 0.35), 0.45, z_center)
+		if not _intersects_side_corridor(counter_pos, Vector3(0.25, 0.0, 1.4)):
+			counter_transforms.append(Transform3D(Basis.IDENTITY, counter_pos))
+			counter_cols.append(counter_colors[i % counter_colors.size()])
+
+		# Three small goods crates or display boxes per shop.
+		for c_idx in crate_z_offsets.size():
+			var c_scale := crate_scales[(i + c_idx) % crate_scales.size()]
+			var c_pos := Vector3(
+				side * (facade_x_abs - 0.35 - (0.05 if c_idx == 1 else 0.0)),
+				c_scale.y * 0.5,
+				z_center + crate_z_offsets[c_idx]
+			)
+			if not _intersects_side_corridor(c_pos, c_scale * 0.5):
+				crate_transforms.append(Transform3D(Basis.IDENTITY.scaled(c_scale), c_pos))
+				crate_cols.append(crate_colors[(i * 3 + c_idx) % crate_colors.size()])
+
+		# Awning: 4.0 m wide, 1.4 m deep, at y = 2.7 m, sloped toward road, 1 slab + 3 white stripes.
+		var awning_center := Vector3(side * (facade_x_abs - 0.7), 2.7, z_center)
+		if not _intersects_side_corridor(awning_center, Vector3(0.7, 0.0, 2.0)):
+			var tilt_basis := Basis.IDENTITY.rotated(Vector3.BACK, side * deg_to_rad(14.0))
+			var slab_xf := Transform3D(tilt_basis.scaled(Vector3(1.4, 0.08, 4.0)), awning_center)
+			var a_xfs: Array = awning_xfs[awning_idx]
+			var a_cols: Array = awning_cols[awning_idx]
+			a_xfs.append(slab_xf)
+			a_cols.append(awning_colors[awning_idx])
+			for sz: float in stripe_z_offsets:
+				var st_pos := awning_center + tilt_basis * Vector3(0.0, 0.015, sz)
+				if not _intersects_side_corridor(st_pos, Vector3(0.71, 0.0, 0.18)):
+					a_xfs.append(Transform3D(tilt_basis.scaled(Vector3(1.42, 0.09, 0.36)), st_pos))
+					a_cols.append(stripe_white)
+
+		# Sign board (3.6 x 0.6 m at y = 3.35 m). At z = -60, mount just outside the floor-1 balcony rail.
+		var use_dark_board := i % 2 == 1
+		var sign_world_x := side * (11.34 if is_equal_approx(z_center, -60.0) else (facade_x_abs - 0.06))
+		var sign_local_x := sign_world_x - shop_pos.x
+		var sign_world_pos := Vector3(sign_world_x, 3.35, z_center)
+		if not _intersects_side_corridor(sign_world_pos, Vector3(0.04, 0.0, 1.8)):
+			var sign_board := MeshInstance3D.new()
+			sign_board.name = "SignBoard"
+			sign_board.mesh = sign_dark_mesh if use_dark_board else sign_cream_mesh
+			sign_board.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			sign_board.position = Vector3(sign_local_x, 3.35, 0.0)
+			shop_node.add_child(sign_board)
+
+			var sign_label := Label3D.new()
+			sign_label.name = "SignLabel"
+			sign_label.text = label_text
+			sign_label.font = sign_font
+			sign_label.font_size = 64
+			sign_label.pixel_size = 0.008
+			sign_label.outline_size = 8
+			sign_label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+			sign_label.double_sided = false
+			sign_label.text_direction = TextServer.DIRECTION_RTL
+			sign_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			sign_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			sign_label.modulate = sign_cream_color if use_dark_board else sign_dark_color
+			sign_label.outline_modulate = Color(0.08, 0.06, 0.05) if use_dark_board else Color(0.96, 0.92, 0.80)
+			sign_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			sign_label.position = Vector3(sign_local_x - side * 0.06, 3.35, 0.0)
+			sign_label.rotation = Vector3(0.0, -side * PI * 0.5, 0.0)
+			shop_node.add_child(sign_label)
+
+	var opening_mesh := BoxMesh.new()
+	opening_mesh.size = Vector3(0.09, 2.2, 3.2)
+	opening_mesh.material = vc_mat
+
+	var counter_mesh := BoxMesh.new()
+	counter_mesh.size = Vector3(0.5, 0.9, 2.8)
+	counter_mesh.material = vc_mat
+
+	var unit_vc_mesh := BoxMesh.new()
+	unit_vc_mesh.size = Vector3(1.0, 1.0, 1.0)
+	unit_vc_mesh.material = vc_mat
+
+	shop_props.add_child(
+		_create_multimesh_instance(
+			"ShopOpenings",
+			opening_mesh,
+			opening_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+			opening_colors
+		)
+	)
+	shop_props.add_child(
+		_create_multimesh_instance(
+			"ShopCounters",
+			counter_mesh,
+			counter_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+			counter_cols
+		)
+	)
+	shop_props.add_child(
+		_create_multimesh_instance(
+			"ShopCrates",
+			unit_vc_mesh,
+			crate_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+			crate_cols
+		)
+	)
+
+	for a_idx in awning_names.size():
+		var typed_xfs: Array[Transform3D] = []
+		var typed_cols: Array[Color] = []
+		for xf in awning_xfs[a_idx]:
+			typed_xfs.append(xf)
+		for col in awning_cols[a_idx]:
+			typed_cols.append(col)
+		shop_props.add_child(
+			_create_multimesh_instance(
+				awning_names[a_idx],
+				unit_vc_mesh,
+				typed_xfs,
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+				typed_cols
+			)
+		)
