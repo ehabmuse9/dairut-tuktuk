@@ -126,6 +126,8 @@ func _test_front_collision_and_separation(dt: float) -> void:
 	var impacted_speed_samples: Array[float] = []
 	var impact_start_z: float = 0.0
 	var post_contact_ticks: int = 0
+	var overlapped: bool = false
+	var impact_started: bool = false
 
 	for _i: int in range(90):
 		var prev_pz: float = _player.global_position.z
@@ -137,13 +139,17 @@ func _test_front_collision_and_separation(dt: float) -> void:
 		if dx < BOX_HALF_X * 2.0 - 0.05:
 			min_z_sep = minf(min_z_sep, dz)
 
-		if _rival.get_collision_count() > 0:
-			if not hit_detected:
-				hit_detected = true
-				impact_start_z = cur_pz
-				continue
+		if _player_overlaps_rival(0.02):
+			overlapped = true
 
-		if hit_detected:
+		if _rival.get_collision_count() > 0:
+			hit_detected = true
+
+		if not impact_started and absf((cur_pz - prev_pz) / dt) < 6.0:
+			impact_started = true
+			impact_start_z = prev_pz
+
+		if impact_started:
 			impacted_speed_samples.append((cur_pz - prev_pz) / dt)
 			post_contact_ticks += 1
 			if post_contact_ticks >= 10:
@@ -151,7 +157,7 @@ func _test_front_collision_and_separation(dt: float) -> void:
 
 	_assert(hit_detected, "front collision registered by rival")
 	_assert(_rival.is_slowed(), "rival slowed after front collision")
-	_assert(min_z_sep >= MIN_SEPARATION_Z, "neither passed through head-on (min dz=%.3f >= %.3f)" % [min_z_sep, MIN_SEPARATION_Z])
+	_assert(not overlapped, "player's collider never entered the rival's box head-on (min origin dz=%.3f)" % min_z_sep)
 
 	var avg_player_speed: float = _average(impacted_speed_samples)
 	var free_dist: float = 8.0 * (float(post_contact_ticks) * dt)
@@ -234,11 +240,14 @@ func _test_dropoff_resolution_after_blocker(_dt: float) -> void:
 	var min_z_sep: float = 999.0
 	var hit_blocker: bool = false
 	var cleared_blocker: bool = false
+	var overlapped_parked: bool = false
 
 	for _i: int in range(360):
 		await get_tree().physics_frame
 		if _rival.get_collision_count() > 0:
 			hit_blocker = true
+		if _player_overlaps_rival(0.02):
+			overlapped_parked = true
 		var dx: float = absf(_rival.global_position.x - _player.global_position.x)
 		var dz: float = absf(_rival.global_position.z - _player.global_position.z)
 		if dx < BOX_HALF_X * 2.0 - 0.05:
@@ -255,7 +264,7 @@ func _test_dropoff_resolution_after_blocker(_dt: float) -> void:
 				break
 
 	_assert(hit_blocker, "rival collided with parked player")
-	_assert(min_z_sep >= MIN_SEPARATION_Z, "rival went around parked player without passing through (min dz=%.3f >= %.3f)" % [min_z_sep, MIN_SEPARATION_Z])
+	_assert(not overlapped_parked, "rival went around parked player without overlap (min origin dz=%.3f)" % min_z_sep)
 	_assert(cleared_blocker, "rival dodged clear of parked player (z=%.2f)" % _rival.global_position.z)
 	_assert(_rival.has_arrived(), "rival reached drop-off despite collision")
 	_assert(_rival_arrived_count == 1, "rival_arrived emitted exactly once (got %d)" % _rival_arrived_count)
@@ -295,3 +304,40 @@ func _finish() -> void:
 	else:
 		printerr("FAIL: smoke_rival_collision (%d/%d failed)" % [_failures, _checks])
 		get_tree().quit(1)
+
+func _player_collider_box() -> Dictionary:
+	var cs: CollisionShape3D = _player.get_node_or_null("CollisionShape3D") as CollisionShape3D
+	if cs == null or not (cs.shape is BoxShape3D):
+		return {}
+	var box: BoxShape3D = cs.shape as BoxShape3D
+	var xf: Transform3D = cs.global_transform
+	var yaw: float = _player.global_rotation.y
+	var ax := Vector2(cos(yaw), -sin(yaw))
+	var az := Vector2(sin(yaw), cos(yaw))
+	return {
+		"center": xf.origin,
+		"he": box.size * 0.5,
+		"ax": ax,
+		"az": az,
+	}
+
+func _player_overlaps_rival(tol: float) -> bool:
+	var pb: Dictionary = _player_collider_box()
+	if pb.is_empty():
+		return false
+	var p_center: Vector3 = pb["center"] as Vector3
+	var p_he: Vector3 = pb["he"] as Vector3
+	var p_ax: Vector2 = pb["ax"] as Vector2
+	var p_az: Vector2 = pb["az"] as Vector2
+	var r_yaw: float = _rival.global_rotation.y
+	var r_ax := Vector2(cos(r_yaw), -sin(r_yaw))
+	var r_az := Vector2(sin(r_yaw), cos(r_yaw))
+	var r_center: Vector3 = _rival.global_position
+	var d := Vector2(r_center.x - p_center.x, r_center.z - p_center.z)
+	var axes: Array[Vector2] = [p_ax, p_az, r_ax, r_az]
+	for u: Vector2 in axes:
+		var ra: float = p_he.x * absf(p_ax.dot(u)) + p_he.z * absf(p_az.dot(u))
+		var rb: float = BOX_HALF_X * absf(r_ax.dot(u)) + BOX_HALF_Z * absf(r_az.dot(u))
+		if absf(d.dot(u)) >= ra + rb - tol:
+			return false
+	return true

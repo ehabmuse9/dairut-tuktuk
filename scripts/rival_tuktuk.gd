@@ -1,17 +1,18 @@
 class_name RivalTuktuk
 extends CharacterBody3D
 
-## Part 3 of T04 (with solid player collision): primitive-built rival tuk-tuk
-## using CharacterBody3D + BoxShape3D matching the player collider.
+## Part 3 of T04 (with runtime StaticBody3D collision proxy): primitive-built
+## rival tuk-tuk using CharacterBody3D + BoxShape3D matching the player collider.
 ## Waits at (0, 0, -95) facing -Z until Phase.RIDE_ACTIVE, drives straight
 ## along the direct lane at 7.0 m/s, slows briefly on collision (with cooldown),
-## sidesteps laterally around sustained blockers without rotating into them,
-## emits rival_arrived once within 5.0 m horizontally of DropoffMarker, then
-## parks at (3.0, 0, -224) and stops.
+## backs off and sidesteps laterally around sustained blockers without rotating
+## into them or sandwiching a wall-pinned player, emits rival_arrived once
+## within 5.0 m horizontally of DropoffMarker, disables its proxy before
+## parking at (3.0, 0, -224), and stops.
 ##
 ## Direct advance(delta) calls always run the deterministic path (even if a test
-## awaits physics_frame). Only RivalTuktuk._physics_process(delta) runs the
-## swept physics collision response path.
+## awaits physics_frame). Only RivalTuktuk._physics_process(delta) (and
+## advance_for_test(delta)) runs the swept physics collision response path.
 
 signal rival_arrived
 
@@ -24,8 +25,21 @@ const SPEED := 7.0
 const ARRIVAL_RADIUS := 5.0
 
 const COLLIDER_SIZE := Vector3(1.3, 1.3, 2.6)
+const HALF_WIDTH := COLLIDER_SIZE.x * 0.5
+const HALF_HEIGHT := COLLIDER_SIZE.y * 0.5
+const HALF_LENGTH := COLLIDER_SIZE.z * 0.5
 const ROAD_CLEARANCE := 0.03
 const CONTACT_TOLERANCE := 0.05
+const GATE_CLEARANCE := 0.01
+const MAX_SUBSTEP_DIST := 0.25
+
+const LEFT_WALL_X := -4.5
+const RIGHT_WALL_X := 4.5
+const WALL_MARGIN := 0.05
+const PIN_MARGIN := 0.10
+const PIN_TOUCH_MARGIN := 0.10
+const ENABLE_CLEARANCE_MARGIN := 0.003
+
 const COLLISION_SPEED_FACTOR := 0.45
 const SLOWDOWN_DURATION := 0.75
 const COLLISION_COOLDOWN := 1.0
@@ -33,7 +47,11 @@ const BLOCKED_DODGE_DELAY := 0.25
 const DODGE_DURATION := 2.0
 const DODGE_CLEARANCE_X := 1.40
 const DODGE_LATERAL_OFFSET := 2.0
+const DODGE_RETREAT_MARGIN := 0.12
 const DODGE_STALL_FLIP_DELAY := 0.25
+
+const RIVAL_PHYSICS_PRIORITY := -100
+const BLOCKER_COLLISION_PRIORITY := 0.5
 
 @export var ride_manager_path: NodePath = ^"../RideManager"
 @export var dropoff_marker_path: NodePath = ^"../DropoffMarker"
@@ -44,6 +62,15 @@ var rival_arrived_first: bool = false
 var _ride_manager: Node = null
 var _dropoff_marker: Node3D = null
 var _player: Node3D = null
+var _cached_player_node: Node3D = null
+var _cached_player_shape_node: CollisionShape3D = null
+var _player_shape_checked: bool = false
+var _exception_player_node: Node3D = null
+
+var _blocker: StaticBody3D = null
+var _blocker_shape: CollisionShape3D = null
+var _blocker_enabled: bool = false
+var _pending_blocker_enable: bool = false
 
 var _phase_waiting: int = 0
 var _phase_offer: int = 1
@@ -55,6 +82,7 @@ var _waypoint_index: int = 1
 var _active: bool = false
 var _arrived: bool = false
 var _body_built: bool = false
+var _blocker_built: bool = false
 var _in_physics_process: bool = false
 
 var _slowdown_timer: float = 0.0
@@ -64,7 +92,9 @@ var _dodge_timer: float = 0.0
 var _dodge_stall_timer: float = 0.0
 var _dodge_side: float = 1.0
 var _dodge_origin_x: float = 0.0
+var _dodge_blocker_x: float = 0.0
 var _dodge_blocker_z: float = 0.0
+var _dodge_retreating: bool = false
 var _collision_count: int = 0
 var _current_speed: float = 0.0
 
@@ -74,15 +104,31 @@ var _last_player_pos: Vector3 = Vector3.ZERO
 func _ready() -> void:
 	_configure_physics()
 	_build_body()
+	_build_blocker()
 	_resolve_nodes()
 	_resolve_phase_constants()
 	_connect_signals()
 	reset_rival()
 
+func _exit_tree() -> void:
+	_blocker_enabled = false
+	_pending_blocker_enable = false
+	if _blocker != null and is_instance_valid(_blocker):
+		remove_collision_exception_with(_blocker)
+		_blocker.queue_free()
+	_blocker = null
+	_blocker_shape = null
+	_blocker_built = false
+
 func _physics_process(delta: float) -> void:
+	_ensure_blocker_attached()
+	if _pending_blocker_enable and not _arrived:
+		_try_enable_blocker()
 	_in_physics_process = true
 	advance(delta)
 	_in_physics_process = false
+	if _blocker_enabled and not _arrived:
+		_sync_blocker()
 
 func advance(delta: float) -> void:
 	if not _active or _arrived or delta <= 0.0:
@@ -104,6 +150,23 @@ func advance(delta: float) -> void:
 	else:
 		_advance_deterministic(delta, effective_speed, dropoff)
 
+func advance_for_test(delta: float) -> void:
+	_ensure_blocker_attached()
+	if _pending_blocker_enable and not _arrived:
+		_try_enable_blocker()
+	_in_physics_process = true
+	advance(delta)
+	_in_physics_process = false
+	if _blocker_enabled and not _arrived:
+		_sync_blocker()
+
+func sync_blocker_for_test() -> void:
+	_ensure_blocker_attached()
+	if _pending_blocker_enable and not _arrived:
+		_try_enable_blocker()
+	elif _blocker_enabled and not _arrived:
+		_sync_blocker()
+
 func start_race() -> void:
 	if _arrived:
 		return
@@ -111,6 +174,8 @@ func start_race() -> void:
 	_rebuild_waypoints(dropoff)
 	_has_last_player_pos = false
 	_active = true
+	if _pending_blocker_enable:
+		_try_enable_blocker()
 
 func reset_rival() -> void:
 	_active = false
@@ -124,15 +189,28 @@ func reset_rival() -> void:
 	_dodge_stall_timer = 0.0
 	_dodge_side = 1.0
 	_dodge_origin_x = START_POSITION.x
+	_dodge_blocker_x = START_POSITION.x
 	_dodge_blocker_z = START_POSITION.z
+	_dodge_retreating = false
 	_collision_count = 0
 	_current_speed = 0.0
 	_has_last_player_pos = false
 	_last_player_pos = Vector3.ZERO
 	velocity = Vector3.ZERO
 	_rebuild_waypoints(_get_dropoff_position())
+
+	if not _blocker_built:
+		_build_blocker()
+
+	# Disable proxy before teleporting rival back to START_POSITION.
+	_disable_blocker()
 	_set_world_pos(START_POSITION)
 	rotation = Vector3.ZERO
+
+	_ensure_blocker_exception()
+	_ensure_player_exception()
+	_pending_blocker_enable = true
+	_try_enable_blocker()
 
 func is_moving() -> bool:
 	return _active and not _arrived
@@ -153,13 +231,127 @@ func is_dodging() -> bool:
 	return _dodge_timer > 0.0
 
 func _configure_physics() -> void:
-	collision_layer = 1
+	collision_layer = 0
 	collision_mask = 1
+	process_physics_priority = RIVAL_PHYSICS_PRIORITY
 	motion_mode = CharacterBody3D.MOTION_MODE_FLOATING
 	up_direction = Vector3.UP
 	floor_stop_on_slope = false
 	floor_snap_length = 0.0
 	max_slides = 6
+
+func _build_blocker() -> void:
+	if _blocker_built and _blocker != null and is_instance_valid(_blocker):
+		return
+	_blocker_built = true
+
+	_blocker = StaticBody3D.new()
+	_blocker.name = "BlockerProxy"
+	_blocker.top_level = true
+	_blocker.collision_layer = 0
+	_blocker.collision_mask = 0
+	_blocker.collision_priority = BLOCKER_COLLISION_PRIORITY
+
+	_blocker_shape = CollisionShape3D.new()
+	_blocker_shape.name = "BlockerShape"
+	var box := BoxShape3D.new()
+	box.size = COLLIDER_SIZE
+	_blocker_shape.shape = box
+	_blocker_shape.position = Vector3(0.0, HALF_HEIGHT + ROAD_CLEARANCE, 0.0)
+	_blocker_shape.disabled = true
+	_blocker.add_child(_blocker_shape)
+
+	_ensure_blocker_exception()
+	call_deferred("_attach_blocker_to_parent")
+
+func _attach_blocker_to_parent() -> void:
+	if _blocker == null or not is_instance_valid(_blocker):
+		return
+	var target_parent: Node = get_parent()
+	if target_parent == null or not is_instance_valid(target_parent):
+		return
+	if _blocker.get_parent() != target_parent:
+		if _blocker.get_parent() != null:
+			_blocker.get_parent().remove_child(_blocker)
+		target_parent.add_child(_blocker)
+	_ensure_blocker_exception()
+	if _pending_blocker_enable and not _arrived:
+		_try_enable_blocker()
+	elif _blocker_enabled and not _arrived:
+		_sync_blocker()
+
+func _ensure_blocker_attached() -> void:
+	if not _blocker_built or _blocker == null or not is_instance_valid(_blocker):
+		_build_blocker()
+	if _blocker != null and is_instance_valid(_blocker) and _blocker.get_parent() == null:
+		_attach_blocker_to_parent()
+
+func _ensure_blocker_exception() -> void:
+	if _blocker != null and is_instance_valid(_blocker):
+		add_collision_exception_with(_blocker)
+
+func _ensure_player_exception() -> void:
+	if _player == null or not is_instance_valid(_player):
+		return
+	if _exception_player_node == _player:
+		return
+	if _exception_player_node != null and is_instance_valid(_exception_player_node) and _exception_player_node is PhysicsBody3D:
+		remove_collision_exception_with(_exception_player_node as PhysicsBody3D)
+	if _player is PhysicsBody3D:
+		add_collision_exception_with(_player as PhysicsBody3D)
+		_exception_player_node = _player
+
+func _disable_blocker() -> void:
+	_pending_blocker_enable = false
+	_blocker_enabled = false
+	if _blocker != null and is_instance_valid(_blocker):
+		_blocker.collision_layer = 0
+	if _blocker_shape != null and is_instance_valid(_blocker_shape):
+		_blocker_shape.set_deferred("disabled", true)
+
+func _try_enable_blocker() -> void:
+	if _blocker == null or not is_instance_valid(_blocker) or _blocker_shape == null:
+		return
+	if _arrived:
+		_pending_blocker_enable = false
+		return
+	if not _blocker.is_inside_tree():
+		_pending_blocker_enable = true
+		_blocker_enabled = false
+		call_deferred("_attach_blocker_to_parent")
+		return
+
+	if _player == null or not is_instance_valid(_player):
+		_player = _resolve_player()
+	_ensure_player_exception()
+
+	var p_boxes: Array[Dictionary] = _get_player_boxes()
+	if not p_boxes.is_empty():
+		var p_shape_box: Dictionary = p_boxes[0]
+		var pen: float = _oriented_xz_penetration(_get_world_pos(), rotation.y, p_shape_box)
+		if pen > ENABLE_CLEARANCE_MARGIN:
+			_pending_blocker_enable = true
+			_blocker_enabled = false
+			_blocker.collision_layer = 0
+			_blocker_shape.set_deferred("disabled", true)
+			return
+
+	_pending_blocker_enable = false
+	_blocker_enabled = true
+	_ensure_blocker_exception()
+	_sync_blocker()
+	_blocker.collision_layer = 1
+	_blocker_shape.set_deferred("disabled", false)
+	_sync_blocker()
+
+func _sync_blocker() -> void:
+	if _blocker == null or not is_instance_valid(_blocker):
+		return
+	if not is_inside_tree() or not _blocker.is_inside_tree():
+		return
+	var basis_yaw := Basis(Vector3.UP, rotation.y)
+	_blocker.global_transform = Transform3D(basis_yaw, global_position)
+	_blocker.force_update_transform()
 
 func _advance_deterministic(delta: float, effective_speed: float, dropoff: Vector3) -> void:
 	var remaining: float = effective_speed * delta
@@ -175,15 +367,22 @@ func _advance_deterministic(delta: float, effective_speed: float, dropoff: Vecto
 
 		var dir: Vector3 = to_target / dist
 		if _dodge_timer > 0.0:
-			if pos.z < _dodge_blocker_z - 3.0:
+			if pos.z < _dodge_blocker_z - (COLLIDER_SIZE.z + 0.4):
 				_dodge_timer = 0.0
 				_dodge_stall_timer = 0.0
-			elif absf(pos.x - _dodge_origin_x) < DODGE_CLEARANCE_X:
+				_dodge_retreating = false
+			elif _dodge_retreating:
+				if pos.z >= _dodge_blocker_z + COLLIDER_SIZE.z + DODGE_RETREAT_MARGIN:
+					_dodge_retreating = false
+					dir = Vector3(_dodge_side, 0.0, 0.0)
+				else:
+					dir = Vector3(0.0, 0.0, 1.0)
+			elif _needs_lateral_clearance(pos):
 				dir = Vector3(_dodge_side, 0.0, 0.0)
 			else:
-				var target_x: float = _dodge_origin_x + _dodge_side * DODGE_LATERAL_OFFSET
+				var target_x: float = _get_dodge_lane_x()
 				var dx: float = target_x - pos.x
-				if absf(dx) > 0.15 and pos.z > _dodge_blocker_z - 2.6:
+				if absf(dx) > 0.15 and pos.z > _dodge_blocker_z - COLLIDER_SIZE.z:
 					dir = Vector3(signf(dx) * 0.4, 0.0, -1.0).normalized()
 				else:
 					dir = Vector3(0.0, 0.0, -1.0)
@@ -203,16 +402,21 @@ func _advance_deterministic(delta: float, effective_speed: float, dropoff: Vecto
 			_waypoint_index += 1
 
 		if _horizontal_distance(pos, dropoff) <= ARRIVAL_RADIUS:
+			_set_world_pos(pos)
 			_complete_arrival()
 			return
 
 	_set_world_pos(pos)
+	if _blocker_enabled:
+		_sync_blocker()
 	if _horizontal_distance(pos, dropoff) <= ARRIVAL_RADIUS:
 		_complete_arrival()
 
 func _advance_with_physics_response(delta: float, effective_speed: float, dropoff: Vector3) -> void:
-	if _player == null:
+	if _player == null or not is_instance_valid(_player):
 		_player = _resolve_player()
+	_ensure_player_exception()
+	_ensure_blocker_exception()
 
 	var player_step := Vector3.ZERO
 	if _player != null:
@@ -235,109 +439,148 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 	var dist: float = to_target.length()
 	var lane_dir: Vector3 = to_target / dist if dist > 0.0001 else Vector3(0.0, 0.0, -1.0)
 
-	# Resolve any overlap before moving. If the player pushed into us (measured
-	# from actual frame displacement OR velocity), hold our ground and resolve
-	# the player flush outside instead of letting it bulldoze us away.
-	var pre_contact: Dictionary = _compute_player_contact()
-	var player_pushing: bool = _apply_overlap_resolution(pre_contact, player_step, delta)
-	var pre_mtv_dir: Vector3 = (pre_contact["mtv"] as Vector3).normalized() if bool(pre_contact["overlapping"]) and (pre_contact["mtv"] as Vector3).length_squared() > 0.000001 else Vector3.ZERO
-	var player_pushing_head_on: bool = player_pushing and pre_mtv_dir.dot(lane_dir) < -0.5
+	var p_boxes: Array[Dictionary] = _get_player_boxes()
+	var p_box: Dictionary = p_boxes[0] if not p_boxes.is_empty() else {}
+	var player_reported_any: bool = _player_reported_collision_with_blocker()
+	var player_reported_head_on: bool = _player_reported_head_on_blocker_contact(lane_dir)
+	var pre_pen: float = _max_player_penetration(pos, rotation.y, p_boxes)
+	var pre_touching: bool = not p_boxes.is_empty() and pre_pen >= -CONTACT_TOLERANCE
+	var player_pushing_head_on: bool = _is_player_pushing_head_on(pos, lane_dir, player_step, delta, p_box, pre_touching, player_reported_head_on)
 
 	var prev_pos: Vector3 = global_position
-	var hit_blocker: bool = bool(pre_contact["touching"])
-	var has_blocker: bool = bool(pre_contact["touching"])
-	var blocker_pos: Vector3 = _player.global_position if has_blocker and _player != null else Vector3.ZERO
+	var hit_blocker: bool = pre_touching or player_reported_any
+	var has_blocker: bool = hit_blocker and not p_box.is_empty()
+	var blocker_pos: Vector3 = (p_box["center"] as Vector3) if has_blocker else Vector3.ZERO
 
 	var move_dir: Vector3 = lane_dir
 	var expected_step: float = effective_speed * delta
+	var keep_zero_rot: bool = false
 
 	if player_pushing_head_on:
-		# Player is actively driving head-on into us: hold position and do not dodge yet.
 		velocity = Vector3.ZERO
-		rotation = Vector3.ZERO
+		if _is_pose_safe(pos, rotation.y, pos, 0.0, p_boxes):
+			rotation = Vector3.ZERO
+		if _blocker_enabled:
+			_sync_blocker()
 	else:
 		if _dodge_timer > 0.0:
 			_dodge_timer = maxf(0.0, _dodge_timer - delta)
-			if pos.z < _dodge_blocker_z - 3.0:
+			if pos.z < _dodge_blocker_z - (COLLIDER_SIZE.z + 0.4):
 				_dodge_timer = 0.0
 				_dodge_stall_timer = 0.0
-			elif absf(pos.x - _dodge_origin_x) < DODGE_CLEARANCE_X:
-				# Phase 1: pure lateral sidestep along blocker's bumper so we never push in.
+				_dodge_retreating = false
+			elif _dodge_retreating:
+				if pos.z >= _dodge_blocker_z + COLLIDER_SIZE.z + DODGE_RETREAT_MARGIN:
+					_dodge_retreating = false
+					move_dir = Vector3(_dodge_side, 0.0, 0.0)
+				else:
+					move_dir = Vector3(0.0, 0.0, 1.0)
+			elif _needs_lateral_clearance(pos):
 				move_dir = Vector3(_dodge_side, 0.0, 0.0)
 			else:
-				# Phase 2: cleared blocker's side; drive past along -Z.
-				var target_x: float = _dodge_origin_x + _dodge_side * DODGE_LATERAL_OFFSET
+				var target_x: float = _get_dodge_lane_x()
 				var dx: float = target_x - pos.x
-				if absf(dx) > 0.15 and pos.z > _dodge_blocker_z - 2.6:
+				if absf(dx) > 0.15 and pos.z > _dodge_blocker_z - COLLIDER_SIZE.z:
 					move_dir = Vector3(signf(dx) * 0.4, 0.0, -1.0).normalized()
 				else:
 					move_dir = Vector3(0.0, 0.0, -1.0)
 
-		# Keep facing straight -Z while dodging so rotating corners never sweep into the player.
-		rotation = Vector3.ZERO if _dodge_timer > 0.0 else Vector3(0.0, atan2(-lane_dir.x, -lane_dir.z), 0.0)
+		if _dodge_timer > 0.0 or (not p_box.is_empty() and absf(pos.z - (p_box["center"] as Vector3).z) < COLLIDER_SIZE.z + 1.5):
+			keep_zero_rot = true
 
-		var step_dist: float = minf(expected_step, dist) if _dodge_timer <= 0.0 else expected_step
-		var step_vec := Vector3(move_dir.x * step_dist, 0.0, move_dir.z * step_dist)
-		velocity = Vector3(move_dir.x * effective_speed, 0.0, move_dir.z * effective_speed)
+		var cand_rot: float = 0.0 if keep_zero_rot else atan2(-lane_dir.x, -lane_dir.z)
+		var total_dist: float = minf(expected_step, dist) if _dodge_timer <= 0.0 else expected_step
+		var steps: int = maxi(1, int(ceil(total_dist / MAX_SUBSTEP_DIST)))
+		var sub_dist: float = total_dist / float(steps)
+		var sub_vec := Vector3(move_dir.x * sub_dist, 0.0, move_dir.z * sub_dist)
 
-		# Swept collision move: exact distance when clear, flush stop + horizontal slide on contact.
-		var col: KinematicCollision3D = move_and_collide(step_vec)
-		if col != null:
-			var col_obj: Object = col.get_collider()
-			var is_player_col: bool = _player != null and col_obj == _player
-			if is_player_col or absf(col.get_normal().y) <= 0.7:
-				hit_blocker = true
-				if is_player_col:
-					has_blocker = true
-					blocker_pos = _player.global_position
-				elif not has_blocker and col_obj is Node3D:
-					has_blocker = true
-					blocker_pos = (col_obj as Node3D).global_position
+		var rejected: bool = false
+		var check_pos: Vector3 = pos
+		var check_rot: float = rotation.y
+		for _j: int in range(steps):
+			var next_pos: Vector3 = check_pos + sub_vec
+			if not _is_pose_safe(check_pos, check_rot, next_pos, cand_rot, p_boxes):
+				rejected = true
+				break
+			check_pos = next_pos
+			check_rot = cand_rot
 
-			var rem: Vector3 = col.get_remainder()
-			var n: Vector3 = col.get_normal()
-			n.y = 0.0
-			if n.length_squared() > 0.0001:
-				n = n.normalized()
-				var slide_rem: Vector3 = rem.slide(n)
-				slide_rem.y = 0.0
-				if slide_rem.length_squared() > 0.000001:
-					var col2: KinematicCollision3D = move_and_collide(slide_rem)
-					if col2 != null:
-						var col2_obj: Object = col2.get_collider()
-						var is_p2: bool = _player != null and col2_obj == _player
-						if is_p2 or absf(col2.get_normal().y) <= 0.7:
-							hit_blocker = true
-							if is_p2:
-								has_blocker = true
-								blocker_pos = _player.global_position
-							elif not has_blocker and col2_obj is Node3D:
-								has_blocker = true
-								blocker_pos = (col2_obj as Node3D).global_position
+		if rejected:
+			hit_blocker = true
+			if not p_box.is_empty():
+				has_blocker = true
+				blocker_pos = p_box["center"] as Vector3
+			velocity = Vector3.ZERO
+			if _blocker_enabled:
+				_sync_blocker()
+		else:
+			velocity = Vector3(move_dir.x * effective_speed, 0.0, move_dir.z * effective_speed)
+			for _i: int in range(steps):
+				var cur_pos: Vector3 = global_position
+				var cur_rot: float = rotation.y
+				var step_rot: float = cand_rot
+				var next_step_pos: Vector3 = cur_pos + sub_vec
 
-	# Final pass: guarantee zero horizontal overlap with player regardless of tick order.
-	var post_contact: Dictionary = _compute_player_contact()
-	if bool(post_contact["touching"]):
-		hit_blocker = true
-		has_blocker = true
-		if _player != null:
-			blocker_pos = _player.global_position
-		if _apply_overlap_resolution(post_contact, player_step, delta):
-			player_pushing = true
-			var post_mtv_dir: Vector3 = (post_contact["mtv"] as Vector3).normalized() if (post_contact["mtv"] as Vector3).length_squared() > 0.000001 else Vector3.ZERO
-			if post_mtv_dir.dot(lane_dir) < -0.5:
-				player_pushing_head_on = true
+				if not _is_pose_safe(cur_pos, cur_rot, next_step_pos, step_rot, p_boxes):
+					hit_blocker = true
+					if not p_box.is_empty():
+						has_blocker = true
+						blocker_pos = p_box["center"] as Vector3
+					velocity = Vector3.ZERO
+					if _blocker_enabled:
+						_sync_blocker()
+					break
 
-	# Also catch side contacts reported by the player's own move_and_slide().
-	if not hit_blocker and _player_reported_collision_with_self():
-		hit_blocker = true
-		has_blocker = true
-		blocker_pos = _player.global_position
+				rotation = Vector3(0.0, step_rot, 0.0)
+				var col: KinematicCollision3D = move_and_collide(sub_vec)
+				if col != null:
+					if absf(col.get_normal().y) <= 0.7:
+						hit_blocker = true
+					var rem: Vector3 = col.get_remainder()
+					var n: Vector3 = col.get_normal()
+					n.y = 0.0
+					if n.length_squared() > 0.0001:
+						n = n.normalized()
+						var slide_rem: Vector3 = rem.slide(n)
+						slide_rem.y = 0.0
+						if slide_rem.length_squared() > 0.000001:
+							var slide_pos: Vector3 = global_position
+							if _is_pose_safe(slide_pos, rotation.y, slide_pos + slide_rem, rotation.y, p_boxes):
+								move_and_collide(slide_rem)
+							else:
+								hit_blocker = true
+								if not p_box.is_empty():
+									has_blocker = true
+									blocker_pos = p_box["center"] as Vector3
+								velocity = Vector3.ZERO
+								break
+
+				var after_pos: Vector3 = global_position
+				if absf(after_pos.y - START_POSITION.y) > 0.001:
+					after_pos.y = START_POSITION.y
+					global_position = after_pos
+
+				if _blocker_enabled:
+					_sync_blocker()
+
+				if _horizontal_distance(after_pos, dropoff) <= ARRIVAL_RADIUS:
+					_complete_arrival()
+					return
 
 	var new_pos: Vector3 = global_position
 	if absf(new_pos.y - START_POSITION.y) > 0.001:
 		new_pos.y = START_POSITION.y
 		global_position = new_pos
+
+	if _blocker_enabled:
+		_sync_blocker()
+
+	if not p_boxes.is_empty():
+		var post_pen: float = _max_player_penetration(new_pos, rotation.y, p_boxes)
+		if post_pen >= -CONTACT_TOLERANCE:
+			hit_blocker = true
+			has_blocker = true
+			blocker_pos = p_box["center"] as Vector3
 
 	var moved := Vector3(new_pos.x - prev_pos.x, 0.0, new_pos.z - prev_pos.z)
 	var forward_progress: float = moved.dot(lane_dir)
@@ -345,26 +588,32 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 	if hit_blocker:
 		_register_collision()
 		if player_pushing_head_on:
-			# Wait until the player stops pushing before dodging or resuming.
 			_blocked_timer = 0.0
 		elif _dodge_timer > 0.0:
-			if absf(new_pos.x - _dodge_origin_x) < DODGE_CLEARANCE_X and absf(moved.x) < 0.01:
+			var stalled_retreat: bool = _dodge_retreating and absf(moved.z) < 0.01
+			var stalled_lateral: bool = not _dodge_retreating and _needs_lateral_clearance(new_pos) and absf(moved.x) < 0.01
+			if stalled_lateral:
 				_dodge_stall_timer += delta
 				if _dodge_stall_timer >= DODGE_STALL_FLIP_DELAY:
-					_dodge_side = -_dodge_side
+					var flipped: float = -_dodge_side
+					if _dodge_side_has_room(flipped, _dodge_blocker_x, p_boxes, new_pos):
+						_dodge_side = flipped
+					_dodge_stall_timer = 0.0
+			elif stalled_retreat:
+				_dodge_stall_timer += delta
+				if _dodge_stall_timer >= DODGE_STALL_FLIP_DELAY:
+					_dodge_retreating = false
 					_dodge_stall_timer = 0.0
 			else:
 				_dodge_stall_timer = 0.0
 		elif forward_progress < expected_step * 0.4:
 			_blocked_timer += delta
 			if _blocked_timer >= BLOCKED_DODGE_DELAY:
-				_start_dodge(new_pos, has_blocker, blocker_pos)
+				_start_dodge(new_pos, has_blocker, blocker_pos, p_boxes)
 	else:
 		_blocked_timer = maxf(0.0, _blocked_timer - delta * 2.0)
 		_dodge_stall_timer = 0.0
 
-	# Record player's resolved position so next tick's player_step reflects only
-	# the player's own movement, not our pushback.
 	if _player != null:
 		_last_player_pos = _player.global_position
 		_has_last_player_pos = true
@@ -373,92 +622,295 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 	if _horizontal_distance(new_pos, dropoff) <= ARRIVAL_RADIUS:
 		_complete_arrival()
 
-func _apply_overlap_resolution(contact: Dictionary, player_step: Vector3, delta: float) -> bool:
-	if not bool(contact["overlapping"]):
+func _is_player_pushing_head_on(
+	rival_pos: Vector3,
+	lane_dir: Vector3,
+	player_step: Vector3,
+	delta: float,
+	p_box: Dictionary,
+	touching: bool,
+	reported_head_on: bool
+) -> bool:
+	if p_box.is_empty():
 		return false
-	var mtv: Vector3 = contact["mtv"] as Vector3
-	if mtv.length_squared() <= 0.000001:
+	if not touching and not reported_head_on:
 		return false
 
-	# mtv points from player -> rival (pushing rival away from player).
-	# Check both actual frame displacement (player_step) and velocity so this
-	# works even if move_and_slide() already cleared/modified pb.velocity.
-	var mtv_dir: Vector3 = mtv.normalized()
-	var step_speed_into: float = player_step.dot(mtv_dir) / maxf(delta, 0.0001)
-	var vel_speed_into: float = 0.0
-	if _player is CharacterBody3D:
-		var pb: CharacterBody3D = _player as CharacterBody3D
-		vel_speed_into = pb.velocity.dot(mtv_dir)
+	var p_center: Vector3 = p_box["center"] as Vector3
+	var to_rival := Vector3(rival_pos.x - p_center.x, 0.0, rival_pos.z - p_center.z)
+	to_rival.y = 0.0
+	if to_rival.length_squared() <= 0.000001:
+		return false
+	var to_rival_dir: Vector3 = to_rival.normalized()
 
-	var player_into: bool = maxf(step_speed_into, vel_speed_into) > 0.05
-	if player_into and _player != null:
-		var p_pos: Vector3 = _player.global_position
-		_player.global_position = Vector3(p_pos.x - mtv.x, p_pos.y, p_pos.z - mtv.z)
-		if _player is CharacterBody3D:
-			var pb2: CharacterBody3D = _player as CharacterBody3D
-			var v_into: float = pb2.velocity.dot(mtv_dir)
-			if v_into > 0.0:
-				pb2.velocity -= mtv_dir * v_into
+	if to_rival_dir.dot(lane_dir) > -0.5:
+		return false
+
+	if reported_head_on:
 		return true
 
-	# Player is parked or moving away: keep player untouched and resolve on us.
-	global_position = Vector3(global_position.x + mtv.x, START_POSITION.y, global_position.z + mtv.z)
+	var step_speed_into: float = player_step.dot(to_rival_dir) / maxf(delta, 0.0001)
+	var vel_speed_into: float = 0.0
+	if _player is CharacterBody3D:
+		vel_speed_into = (_player as CharacterBody3D).velocity.dot(to_rival_dir)
+
+	return maxf(step_speed_into, vel_speed_into) > 0.05
+
+func _is_pose_safe(
+	cur_pos: Vector3,
+	cur_rot: float,
+	cand_pos: Vector3,
+	cand_rot: float,
+	p_boxes: Array[Dictionary]
+) -> bool:
+	if p_boxes.is_empty():
+		return true
+
+	for p_box: Dictionary in p_boxes:
+		if _check_wall_pin_violation(cur_pos, cand_pos, cand_rot, p_box):
+			return false
+
+	var cur_pen: float = _max_player_penetration(cur_pos, cur_rot, p_boxes)
+	var cand_pen: float = _max_player_penetration(cand_pos, cand_rot, p_boxes)
+
+	if cand_pen > -GATE_CLEARANCE:
+		if cur_pen > -GATE_CLEARANCE and cand_pen < cur_pen - 0.001:
+			return true
+		return false
+	return true
+
+func _check_wall_pin_violation(
+	cur_pos: Vector3,
+	cand_pos: Vector3,
+	cand_rot: float,
+	p_box: Dictionary
+) -> bool:
+	if p_box.is_empty():
+		return false
+
+	var p_center: Vector3 = p_box["center"] as Vector3
+	var p_he: Vector3 = p_box["he"] as Vector3
+	var p_ax: Vector2 = p_box["ax"] as Vector2
+	var p_az: Vector2 = p_box["az"] as Vector2
+
+	var p_world_he_x: float = p_he.x * absf(p_ax.x) + p_he.z * absf(p_az.x)
+	var p_world_he_z: float = p_he.x * absf(p_ax.y) + p_he.z * absf(p_az.y)
+
+	var r_basis := Basis(Vector3.UP, cand_rot)
+	var r_ax := Vector2(r_basis.x.x, r_basis.x.z)
+	var r_az := Vector2(r_basis.z.x, r_basis.z.z)
+	var r_world_he_x: float = HALF_WIDTH * absf(r_ax.x) + HALF_LENGTH * absf(r_az.x)
+	var r_world_he_z: float = HALF_WIDTH * absf(r_ax.y) + HALF_LENGTH * absf(r_az.y)
+
+	if cand_pos.z > cur_pos.z + 0.00001 and absf(cand_pos.x - cur_pos.x) <= 0.00001:
+		return false
+
+	var z_overlap_or_touch: bool = absf(cand_pos.z - p_center.z) <= (r_world_he_z + p_world_he_z + PIN_TOUCH_MARGIN)
+	var x_blocks_z: bool = absf(cand_pos.x - p_center.x) < (r_world_he_x + p_world_he_x + GATE_CLEARANCE)
+
+	var left_clearance: float = (p_center.x - p_world_he_x) - LEFT_WALL_X
+	if left_clearance <= PIN_MARGIN and cur_pos.x >= p_center.x - 0.05:
+		if cand_pos.x < p_center.x - 0.00001:
+			return true
+		if z_overlap_or_touch and cand_pos.x < cur_pos.x - 0.00001:
+			return true
+		if x_blocks_z and z_overlap_or_touch and cand_pos.z < cur_pos.z - 0.00001:
+			return true
+
+	var right_clearance: float = RIGHT_WALL_X - (p_center.x + p_world_he_x)
+	if right_clearance <= PIN_MARGIN and cur_pos.x <= p_center.x + 0.05:
+		if cand_pos.x > p_center.x + 0.00001:
+			return true
+		if z_overlap_or_touch and cand_pos.x > cur_pos.x + 0.00001:
+			return true
+		if x_blocks_z and z_overlap_or_touch and cand_pos.z < cur_pos.z - 0.00001:
+			return true
+
 	return false
 
-func _compute_player_contact() -> Dictionary:
-	var result := {
-		"touching": false,
-		"overlapping": false,
-		"mtv": Vector3.ZERO,
+func _max_player_penetration(rival_pos: Vector3, rival_yaw: float, p_boxes: Array[Dictionary]) -> float:
+	if p_boxes.is_empty():
+		return -999.0
+	var worst: float = -999.0
+	for p_box: Dictionary in p_boxes:
+		var pen: float = _oriented_xz_penetration(rival_pos, rival_yaw, p_box)
+		if pen > worst:
+			worst = pen
+	return worst
+
+func _oriented_xz_penetration(rival_pos: Vector3, rival_yaw: float, p_box: Dictionary) -> float:
+	if p_box.is_empty():
+		return -999.0
+
+	var p_center: Vector3 = p_box["center"] as Vector3
+	var p_he: Vector3 = p_box["he"] as Vector3
+	var r_center_y: float = rival_pos.y + HALF_HEIGHT + ROAD_CLEARANCE
+	if absf(r_center_y - p_center.y) >= (HALF_HEIGHT + p_he.y):
+		return -999.0
+
+	var r_basis := Basis(Vector3.UP, rival_yaw)
+	var a_ax := Vector2(r_basis.x.x, r_basis.x.z)
+	var a_az := Vector2(r_basis.z.x, r_basis.z.z)
+	var b_ax: Vector2 = p_box["ax"] as Vector2
+	var b_az: Vector2 = p_box["az"] as Vector2
+
+	a_ax = a_ax.normalized() if a_ax.length_squared() > 0.000001 else Vector2(1.0, 0.0)
+	a_az = a_az.normalized() if a_az.length_squared() > 0.000001 else Vector2(0.0, 1.0)
+	b_ax = b_ax.normalized() if b_ax.length_squared() > 0.000001 else Vector2(1.0, 0.0)
+	b_az = b_az.normalized() if b_az.length_squared() > 0.000001 else Vector2(0.0, 1.0)
+
+	var d := Vector2(p_center.x - rival_pos.x, p_center.z - rival_pos.z)
+	var axes: Array[Vector2] = [a_ax, a_az, b_ax, b_az]
+	var min_pen: float = 1e9
+
+	for u: Vector2 in axes:
+		var r_a: float = HALF_WIDTH * absf(a_ax.dot(u)) + HALF_LENGTH * absf(a_az.dot(u))
+		var r_b: float = p_he.x * absf(b_ax.dot(u)) + p_he.z * absf(b_az.dot(u))
+		var pen: float = (r_a + r_b) - absf(d.dot(u))
+		if pen < min_pen:
+			min_pen = pen
+
+	return min_pen
+
+func _get_player_boxes() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if _player == null or not is_instance_valid(_player) or not _player.is_inside_tree():
+		return result
+
+	var shape_offset := Vector3(0.0, HALF_HEIGHT + ROAD_CLEARANCE, 0.0)
+	var half_extents := COLLIDER_SIZE * 0.5
+
+	if (not _player_shape_checked or _cached_player_node != _player
+		or (_cached_player_shape_node != null and (not is_instance_valid(_cached_player_shape_node) or _cached_player_shape_node.disabled))):
+		_cached_player_node = _player
+		_player_shape_checked = true
+		_cached_player_shape_node = _find_box_shape_node(_player)
+
+	var shape_xform: Transform3D = _player.global_transform
+	if _cached_player_shape_node != null and is_instance_valid(_cached_player_shape_node):
+		var box: BoxShape3D = _cached_player_shape_node.shape as BoxShape3D
+		if box != null:
+			shape_xform = _cached_player_shape_node.global_transform
+			var sx: float = shape_xform.basis.x.length()
+			var sy: float = shape_xform.basis.y.length()
+			var sz: float = shape_xform.basis.z.length()
+			half_extents = Vector3(box.size.x * 0.5 * sx, box.size.y * 0.5 * sy, box.size.z * 0.5 * sz)
+	else:
+		shape_xform.origin = _player.global_transform * shape_offset
+
+	var bx := Vector2(shape_xform.basis.x.x, shape_xform.basis.x.z)
+	var bz := Vector2(shape_xform.basis.z.x, shape_xform.basis.z.z)
+	bx = bx.normalized() if bx.length_squared() > 0.000001 else Vector2(1.0, 0.0)
+	bz = bz.normalized() if bz.length_squared() > 0.000001 else Vector2(0.0, 1.0)
+
+	var primary_box: Dictionary = {
+		"center": shape_xform.origin,
+		"he": half_extents,
+		"ax": bx,
+		"az": bz,
 	}
-	if _player == null or not is_inside_tree():
-		return result
+	result.append(primary_box)
 
-	var my_pos: Vector3 = global_position
-	var p_pos: Vector3 = _player.global_position
-	if absf(my_pos.y - p_pos.y) >= COLLIDER_SIZE.y:
-		return result
+	var p_xform: Transform3D = _player.global_transform
+	var origin_center: Vector3 = p_xform * shape_offset
+	var origin_he := Vector3(
+		maxf(half_extents.x, HALF_WIDTH),
+		maxf(half_extents.y, HALF_HEIGHT),
+		maxf(half_extents.z, HALF_LENGTH)
+	)
+	var px := Vector2(p_xform.basis.x.x, p_xform.basis.x.z)
+	var pz := Vector2(p_xform.basis.z.x, p_xform.basis.z.z)
+	px = px.normalized() if px.length_squared() > 0.000001 else Vector2(1.0, 0.0)
+	pz = pz.normalized() if pz.length_squared() > 0.000001 else Vector2(0.0, 1.0)
 
-	var my_he_x: float = COLLIDER_SIZE.x * 0.5
-	var my_he_y: float = COLLIDER_SIZE.y * 0.5
-	var my_he_z: float = COLLIDER_SIZE.z * 0.5
-
-	var my_basis_inv: Basis = global_transform.basis.inverse()
-	var rel: Basis = my_basis_inv * _player.global_transform.basis
-
-	var p_he_x: float = absf(rel.x.x) * my_he_x + absf(rel.y.x) * my_he_y + absf(rel.z.x) * my_he_z
-	var p_he_z: float = absf(rel.x.z) * my_he_x + absf(rel.y.z) * my_he_y + absf(rel.z.z) * my_he_z
-
-	var local_delta: Vector3 = my_basis_inv * (my_pos - p_pos)
-	var overlap_x: float = (my_he_x + p_he_x) - absf(local_delta.x)
-	var overlap_z: float = (my_he_z + p_he_z) - absf(local_delta.z)
-
-	if overlap_x >= -CONTACT_TOLERANCE and overlap_z >= -CONTACT_TOLERANCE:
-		result["touching"] = true
-		if overlap_x > 0.001 and overlap_z > 0.001:
-			result["overlapping"] = true
-			var push_local := Vector3.ZERO
-			if overlap_x < overlap_z:
-				var sx: float = 1.0 if local_delta.x >= 0.0 else -1.0
-				push_local = Vector3(sx * overlap_x, 0.0, 0.0)
-			else:
-				var sz: float = 1.0 if local_delta.z >= 0.0 else -1.0
-				push_local = Vector3(0.0, 0.0, sz * overlap_z)
-			var push_world: Vector3 = global_transform.basis * push_local
-			push_world.y = 0.0
-			result["mtv"] = push_world
+	var differs: bool = (
+		origin_center.distance_to(shape_xform.origin) > 0.005
+		or origin_he.x > half_extents.x + 0.005
+		or origin_he.z > half_extents.z + 0.005
+		or absf(px.dot(bx)) < 0.9999
+		or absf(pz.dot(bz)) < 0.9999
+	)
+	if differs:
+		result.append({
+			"center": origin_center,
+			"he": origin_he,
+			"ax": px,
+			"az": pz,
+		})
 
 	return result
 
-func _player_reported_collision_with_self() -> bool:
+func _find_box_shape_node(root: Node) -> CollisionShape3D:
+	var best_enabled: CollisionShape3D = null
+	var best_enabled_area: float = -1.0
+	var best_disabled: CollisionShape3D = null
+	var best_disabled_area: float = -1.0
+
+	for child: Node in root.get_children():
+		if child is CollisionShape3D:
+			var cs: CollisionShape3D = child as CollisionShape3D
+			if cs.shape is BoxShape3D:
+				var b: BoxShape3D = cs.shape as BoxShape3D
+				var area: float = b.size.x * b.size.z
+				if not cs.disabled:
+					if area > best_enabled_area:
+						best_enabled = cs
+						best_enabled_area = area
+				elif area > best_disabled_area:
+					best_disabled = cs
+					best_disabled_area = area
+
+	if best_enabled != null:
+		return best_enabled
+	if best_disabled != null:
+		return best_disabled
+
+	for found: Node in root.find_children("*", "CollisionShape3D", true, false):
+		if found.get_parent() is Area3D:
+			continue
+		var cs: CollisionShape3D = found as CollisionShape3D
+		if cs.shape is BoxShape3D:
+			var b: BoxShape3D = cs.shape as BoxShape3D
+			var area: float = b.size.x * b.size.z
+			if not cs.disabled:
+				if area > best_enabled_area:
+					best_enabled = cs
+					best_enabled_area = area
+			elif area > best_disabled_area:
+				best_disabled = cs
+				best_disabled_area = area
+
+	return best_enabled if best_enabled != null else best_disabled
+
+func _player_reported_collision_with_blocker() -> bool:
 	if not (_player is CharacterBody3D):
 		return false
 	var pb: CharacterBody3D = _player as CharacterBody3D
 	var count: int = pb.get_slide_collision_count()
 	for i: int in range(count):
 		var pcol: KinematicCollision3D = pb.get_slide_collision(i)
-		if pcol != null and pcol.get_collider() == self:
+		if pcol == null:
+			continue
+		var collider: Object = pcol.get_collider()
+		if collider == self or (_blocker != null and collider == _blocker):
 			return true
+	return false
+
+func _player_reported_head_on_blocker_contact(lane_dir: Vector3) -> bool:
+	if not (_player is CharacterBody3D):
+		return false
+	var pb: CharacterBody3D = _player as CharacterBody3D
+	var count: int = pb.get_slide_collision_count()
+	for i: int in range(count):
+		var pcol: KinematicCollision3D = pb.get_slide_collision(i)
+		if pcol == null:
+			continue
+		var collider: Object = pcol.get_collider()
+		if collider == self or (_blocker != null and collider == _blocker):
+			var n: Vector3 = pcol.get_normal()
+			n.y = 0.0
+			if n.length_squared() > 0.0001 and n.normalized().dot(lane_dir) > 0.5:
+				return true
 	return false
 
 func _advance_waypoint_if_reached(pos: Vector3) -> void:
@@ -480,16 +932,71 @@ func _register_collision() -> void:
 	_slowdown_timer = SLOWDOWN_DURATION
 	_cooldown_timer = COLLISION_COOLDOWN
 
-func _start_dodge(pos: Vector3, has_blocker: bool, blocker_pos: Vector3) -> void:
-	_dodge_origin_x = pos.x
-	_dodge_blocker_z = blocker_pos.z if has_blocker else pos.z - COLLIDER_SIZE.z
-	if has_blocker and blocker_pos.x > pos.x + 0.05:
-		_dodge_side = -1.0
+func _start_dodge(pos: Vector3, has_blocker: bool, blocker_pos: Vector3, p_boxes: Array[Dictionary]) -> void:
+	var bx: float = blocker_pos.x if has_blocker else pos.x
+	var bz: float = blocker_pos.z if has_blocker else pos.z - COLLIDER_SIZE.z
+
+	var preferred: float = -1.0 if (has_blocker and bx > pos.x + 0.05) else 1.0
+	var chosen: float = 0.0
+	if _dodge_side_has_room(preferred, bx, p_boxes, pos):
+		chosen = preferred
+	elif _dodge_side_has_room(-preferred, bx, p_boxes, pos):
+		chosen = -preferred
 	else:
-		_dodge_side = 1.0
+		_blocked_timer = 0.0
+		return
+
+	_dodge_origin_x = pos.x
+	_dodge_blocker_x = bx
+	_dodge_blocker_z = bz
+	_dodge_side = chosen
+	_dodge_retreating = has_blocker and absf(pos.z - bz) < (COLLIDER_SIZE.z + DODGE_RETREAT_MARGIN) and pos.z >= bz
 	_dodge_timer = DODGE_DURATION
 	_dodge_stall_timer = 0.0
 	_blocked_timer = 0.0
+
+func _dodge_side_has_room(side: float, blocker_x: float, p_boxes: Array[Dictionary], rival_pos: Vector3) -> bool:
+	var min_center_x: float = LEFT_WALL_X + HALF_WIDTH + WALL_MARGIN
+	var max_center_x: float = RIGHT_WALL_X - HALF_WIDTH - WALL_MARGIN
+
+	for p_box: Dictionary in p_boxes:
+		var p_center: Vector3 = p_box["center"] as Vector3
+		var p_he: Vector3 = p_box["he"] as Vector3
+		var p_ax: Vector2 = p_box["ax"] as Vector2
+		var p_az: Vector2 = p_box["az"] as Vector2
+		var p_world_he_x: float = p_he.x * absf(p_ax.x) + p_he.z * absf(p_az.x)
+		var left_clearance: float = (p_center.x - p_world_he_x) - LEFT_WALL_X
+		var right_clearance: float = RIGHT_WALL_X - (p_center.x + p_world_he_x)
+		if left_clearance <= PIN_MARGIN and rival_pos.x >= p_center.x - 0.05 and side < 0.0:
+			return false
+		if right_clearance <= PIN_MARGIN and rival_pos.x <= p_center.x + 0.05 and side > 0.0:
+			return false
+
+	var target_clear_x: float = blocker_x + side * (COLLIDER_SIZE.x + 0.10)
+	if side < 0.0:
+		return target_clear_x >= min_center_x
+	return target_clear_x <= max_center_x
+
+func _needs_lateral_clearance(pos: Vector3) -> bool:
+	var min_center_x: float = LEFT_WALL_X + HALF_WIDTH + WALL_MARGIN
+	var max_center_x: float = RIGHT_WALL_X - HALF_WIDTH - WALL_MARGIN
+	var target_x: float = clampf(
+		maxf(_dodge_origin_x + DODGE_CLEARANCE_X, _dodge_blocker_x + COLLIDER_SIZE.x + 0.10) if _dodge_side > 0.0 else minf(_dodge_origin_x - DODGE_CLEARANCE_X, _dodge_blocker_x - COLLIDER_SIZE.x - 0.10),
+		min_center_x,
+		max_center_x
+	)
+	if _dodge_side > 0.0:
+		return pos.x < target_x - 0.02
+	return pos.x > target_x + 0.02
+
+func _get_dodge_lane_x() -> float:
+	var min_center_x: float = LEFT_WALL_X + HALF_WIDTH + WALL_MARGIN
+	var max_center_x: float = RIGHT_WALL_X - HALF_WIDTH - WALL_MARGIN
+	var desired: float = _dodge_origin_x + _dodge_side * DODGE_LATERAL_OFFSET
+	var min_clear: float = _dodge_blocker_x + _dodge_side * (COLLIDER_SIZE.x + 0.10)
+	if _dodge_side > 0.0:
+		return clampf(maxf(desired, min_clear), min_center_x, max_center_x)
+	return clampf(minf(desired, min_clear), min_center_x, max_center_x)
 
 func _complete_arrival() -> void:
 	if _arrived:
@@ -499,6 +1006,7 @@ func _complete_arrival() -> void:
 	rival_arrived_first = true
 	_current_speed = 0.0
 	velocity = Vector3.ZERO
+	_disable_blocker()
 	_set_world_pos(PARK_POSITION)
 	rotation = Vector3.ZERO
 	rival_arrived.emit()
@@ -513,7 +1021,7 @@ func _build_body() -> void:
 	var box := BoxShape3D.new()
 	box.size = COLLIDER_SIZE
 	col_shape.shape = box
-	col_shape.position = Vector3(0.0, COLLIDER_SIZE.y * 0.5 + ROAD_CLEARANCE, 0.0)
+	col_shape.position = Vector3(0.0, HALF_HEIGHT + ROAD_CLEARANCE, 0.0)
 	add_child(col_shape)
 
 	var body_mat := StandardMaterial3D.new()
@@ -591,6 +1099,7 @@ func _resolve_nodes() -> void:
 		_dropoff_marker = get_parent().find_child("DropoffMarker", true, false) as Node3D
 
 	_player = _resolve_player()
+	_ensure_player_exception()
 
 func _resolve_player() -> Node3D:
 	if not player_path.is_empty():

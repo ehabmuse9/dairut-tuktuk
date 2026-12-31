@@ -204,9 +204,26 @@ func _test_rival_clears_wall_pinned_player() -> void:
 	_assert(cleared, "rival dodged clear toward road center (rival z=%.2f)" % _rival.global_position.z)
 
 func _is_overlapping() -> bool:
-	var dx: float = absf(_rival.global_position.x - _player.global_position.x)
-	var dz: float = absf(_rival.global_position.z - _player.global_position.z)
-	return dx < OVERLAP_X_LIMIT and dz < OVERLAP_Z_LIMIT
+	var cs: CollisionShape3D = _player.get_node_or_null("CollisionShape3D") as CollisionShape3D
+	if cs == null or not (cs.shape is BoxShape3D):
+		return false
+	var box: BoxShape3D = cs.shape as BoxShape3D
+	var p_center: Vector3 = cs.global_transform.origin
+	var p_yaw: float = _player.global_rotation.y
+	var r_yaw: float = _rival.global_rotation.y
+	var p_ax := Vector2(cos(p_yaw), -sin(p_yaw))
+	var p_az := Vector2(sin(p_yaw), cos(p_yaw))
+	var r_ax := Vector2(cos(r_yaw), -sin(r_yaw))
+	var r_az := Vector2(sin(r_yaw), cos(r_yaw))
+	var p_he: Vector3 = box.size * 0.5
+	var d := Vector2(_rival.global_position.x - p_center.x, _rival.global_position.z - p_center.z)
+	var axes: Array[Vector2] = [p_ax, p_az, r_ax, r_az]
+	for u: Vector2 in axes:
+		var ra: float = p_he.x * absf(p_ax.dot(u)) + p_he.z * absf(p_az.dot(u))
+		var rb: float = PLAYER_HALF_X * absf(r_ax.dot(u)) + PLAYER_HALF_Z * absf(r_az.dot(u))
+		if absf(d.dot(u)) >= ra + rb - 0.02:
+			return false
+	return true
 
 func _reset_pair(player_pos: Vector3, player_vel: Vector3, rival_pos: Vector3) -> void:
 	_drive_player = false
