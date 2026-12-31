@@ -1,9 +1,11 @@
 extends Node
-## AudioDirector autoload (Part 4: engine, road+wind, impact, rival pass, ambient street, UI cues & ride state wiring).
+## AudioDirector autoload (Part 5: engine, road+wind, impact, rival pass, ambient street, UI cues, ride state wiring, Android lifecycle, dev overlay & build stamp).
 ## Builds the 6-bus layout and Master AudioEffectHardLimiter in code,
 ## prebuilds 4 stereo impact WAVs and 8 mono UI/fare WAVs at startup,
 ## connects read-only to TuktukDriver, rival impact_occurred signals, and ride manager signals,
 ## drives up to 4 continuous AudioStreamGenerator players with zero per-block allocations,
+## handles Android/WM pause & resume with buffer clear and 150 ms fade-in,
+## provides a dev-only performance overlay (off by default) and startup build stamp,
 ## and renders the exact same DSP synchronously through render_block() for headless testing.
 
 signal rival_passed(distance: float, relative_side: float)
@@ -49,6 +51,8 @@ const RESCAN_INTERVAL_SEC: float = 0.50
 const ONE_SHOT_POOL_SIZE: int = 8
 const RIDE_CUE_FADE_OUT_SEC: float = 0.12
 const RIDE_CUE_FADE_MIN_DB: float = -60.0
+const LOCAL_BUILD_COUNTER: int = 1
+const DEBUG_OVERLAY_UPDATE_INTERVAL_SEC: float = 0.10
 
 # Mirror of RideManager.Phase enum (scripts/ride_manager.gd is frozen; never reference methods on it).
 const RIDE_PHASE_WAITING_FOR_PICKUP: int = 0
@@ -212,6 +216,9 @@ const UI_CUE_NAMES: Array[StringName] = [
 ## When true, AudioDirector opens no audio device output; render_block() still renders audio.
 @export var test_mode: bool = false
 
+## Development-only performance overlay flag (must remain false on approved HUD).
+@export var debug_overlay_enabled: bool = false
+
 ## Set to true after _ready() completes bus creation, filter setup, WAV synthesis, and buffer pre-allocation.
 var initialized: bool = false
 
@@ -229,6 +236,16 @@ var _rescan_accum: float = 0.0
 var _deferred_frames_remaining: int = 2
 var _generators_primed: bool = false
 var _underrun_count: int = 0
+
+# Build stamp & development performance overlay state.
+var _build_stamp: String = ""
+var _debug_overlay_visible: bool = false
+var _debug_overlay_layer: CanvasLayer = null
+var _debug_overlay_label: Label = null
+var _debug_overlay_accum: float = 0.0
+var _last_frame_ms: float = 0.0
+var _last_impact_latency_ms: float = 0.0
+var _impact_entry_usec: int = 0
 
 # Ride state tracking (read-only signal mirror).
 var _last_ride_phase: int = -1
@@ -534,6 +551,8 @@ var _amb_clank_gain_r: float = 0.7071
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_build_stamp = _create_build_stamp()
+	print("AudioDirector build: %s" % _build_stamp)
 	if not test_mode:
 		var time_seed: int = int(Time.get_ticks_usec() ^ 0xA5A55A5A) & 0xFFFFFFFF
 		if time_seed != 0:
@@ -558,6 +577,8 @@ func _ready() -> void:
 	if not is_audio_silent():
 		_setup_generators()
 		_setup_one_shot_pool()
+	if debug_overlay_enabled:
+		set_debug_overlay_visible(true)
 	initialized = true
 	call_deferred("_startup_deferred_tick")
 
@@ -578,17 +599,10 @@ func _exit_tree() -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_PAUSED:
-		_suspended = true
-		_set_players_paused(true)
-	elif what == NOTIFICATION_APPLICATION_RESUMED:
-		_suspended = false
-		_clear_generator_buffers()
-		_resume_fade_elapsed = 0.0
-		_resume_fading_in = true
-		_fade_lin = 0.0
-		fade_in(RESUME_FADE_IN_SEC)
-		_set_players_paused(false)
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_handle_suspend()
+	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		_handle_resume()
 
 
 func _process(delta: float) -> void:
@@ -608,6 +622,13 @@ func _process(delta: float) -> void:
 			_resume_fade_elapsed = RESUME_FADE_IN_SEC
 			_resume_fading_in = false
 
+	if _debug_overlay_visible:
+		_last_frame_ms = delta * 1000.0
+		_debug_overlay_accum += delta
+		if _debug_overlay_accum >= DEBUG_OVERLAY_UPDATE_INTERVAL_SEC:
+			_debug_overlay_accum = 0.0
+			_update_debug_overlay()
+
 	_poll_accum += delta
 	if _poll_accum >= POLL_INTERVAL_SEC:
 		var dt: float = _poll_accum
@@ -618,6 +639,43 @@ func _process(delta: float) -> void:
 		return
 
 	_fill_generators()
+
+
+## Returns true when audio is suspended due to application pause or window focus loss.
+func is_suspended() -> bool:
+	return _suspended
+
+
+## Returns remaining duration in seconds of the post-resume 150 ms fade-in (0.0 when inactive).
+func get_resume_fade_remaining() -> float:
+	if not _resume_fading_in:
+		return 0.0
+	return maxf(RESUME_FADE_IN_SEC - _resume_fade_elapsed, 0.0)
+
+
+## Shows or hides the development-only performance overlay (defaults OFF).
+func set_debug_overlay_visible(enabled: bool) -> void:
+	debug_overlay_enabled = enabled
+	_debug_overlay_visible = enabled
+	if enabled:
+		_ensure_debug_overlay()
+		if _debug_overlay_layer != null and is_instance_valid(_debug_overlay_layer):
+			_debug_overlay_layer.visible = true
+		_debug_overlay_accum = 0.0
+		_update_debug_overlay()
+	else:
+		if _debug_overlay_layer != null and is_instance_valid(_debug_overlay_layer):
+			_debug_overlay_layer.visible = false
+
+
+## Returns true if the development-only performance overlay is currently visible.
+func is_debug_overlay_visible() -> bool:
+	return _debug_overlay_visible
+
+
+## Returns the non-empty startup build stamp (date, local build counter, audio test_mode flag).
+func get_build_stamp() -> String:
+	return _build_stamp
 
 
 ## Returns true when audio output must stay completely silent (test_mode, Dummy driver, or headless).
@@ -977,6 +1035,9 @@ func render_impact(strength: float, direction: Vector3, variation_index: int = -
 
 ## Triggers an impact hit into both the active stereo SFX voice and (when live) the one-shot pool.
 func trigger_impact(strength: float, direction: Vector3) -> void:
+	var start_usec: int = _impact_entry_usec if _impact_entry_usec > 0 else Time.get_ticks_usec()
+	_impact_entry_usec = 0
+
 	var vidx: int = (_impact_last_var + 1) % IMPACT_VARIATION_COUNT
 	_impact_last_var = vidx
 
@@ -986,10 +1047,12 @@ func trigger_impact(strength: float, direction: Vector3) -> void:
 	_impact_voice_active = total_len > 0
 
 	if _suspended or is_audio_silent() or total_len <= 0:
+		_last_impact_latency_ms = float(Time.get_ticks_usec() - start_usec) * 0.001
 		return
 
 	var wav: AudioStreamWAV = _encode_stereo_wav(_impact_voice_l, _impact_voice_r, total_len)
 	play_one_shot(wav, BUS_SFX, 0.0)
+	_last_impact_latency_ms = float(Time.get_ticks_usec() - start_usec) * 0.001
 
 
 # --- Public one-shot playback API ---
@@ -1018,14 +1081,17 @@ func play_one_shot(stream: AudioStream = null, bus: StringName = BUS_SFX, volume
 func play_impact(stream: AudioStream = null, volume_db: float = 0.0) -> void:
 	if _suspended or is_audio_silent():
 		return
+	var start_usec: int = Time.get_ticks_usec()
 	if stream != null:
 		play_one_shot(stream, BUS_SFX, volume_db)
+		_last_impact_latency_ms = float(Time.get_ticks_usec() - start_usec) * 0.001
 		return
 	if _impact_streams.is_empty():
 		return
 	var vidx: int = (_impact_last_var + 1) % _impact_streams.size()
 	_impact_last_var = vidx
 	play_one_shot(_impact_streams[vidx], BUS_SFX, volume_db)
+	_last_impact_latency_ms = float(Time.get_ticks_usec() - start_usec) * 0.001
 
 
 func play_ui(stream: AudioStream = null, volume_db: float = 0.0) -> void:
@@ -1048,6 +1114,7 @@ func play_ui_cue(cue_name: StringName, volume_db: float = 0.0) -> void:
 # --- Signal handlers ---
 
 func _on_impact_occurred(strength: float, direction: Vector3) -> void:
+	_impact_entry_usec = Time.get_ticks_usec()
 	var safe_s: float = strength if is_finite(strength) else 0.5
 	var safe_d: Vector3 = direction if (is_finite(direction.x) and is_finite(direction.y) and is_finite(direction.z)) else Vector3.ZERO
 	trigger_impact(safe_s, safe_d)
@@ -1110,6 +1177,111 @@ func _on_ride_result(_fare_earned: int = 0) -> void:
 
 func _on_ride_fare() -> void:
 	play_ui_cue(UI_FARE)
+
+
+# --- Lifecycle, build stamp & dev overlay helpers ---
+
+func _handle_suspend() -> void:
+	_suspended = true
+	_resume_fading_in = false
+	_resume_fade_elapsed = 0.0
+	_clear_generator_buffers()
+	_set_players_paused(true)
+
+
+func _handle_resume() -> void:
+	if not _suspended:
+		return
+	_suspended = false
+	_clear_generator_buffers()
+	_resume_fade_elapsed = 0.0
+	_resume_fading_in = true
+	_fade_lin = 0.0
+	fade_in(RESUME_FADE_IN_SEC)
+	_set_players_paused(false)
+
+
+func _create_build_stamp() -> String:
+	var date_str: String = Time.get_date_string_from_system()
+	if date_str.is_empty():
+		date_str = "unknown-date"
+	var mode_str: String = "test" if test_mode else "live"
+	return "%s b%d audio=%s" % [date_str, LOCAL_BUILD_COUNTER, mode_str]
+
+
+func _ensure_debug_overlay() -> void:
+	if _debug_overlay_layer != null and is_instance_valid(_debug_overlay_layer):
+		return
+	var layer: CanvasLayer = CanvasLayer.new()
+	layer.name = &"AudioDebugOverlay"
+	layer.layer = 100
+	var label: Label = Label.new()
+	label.name = &"AudioDebugLabel"
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.position = Vector2(12.0, 12.0)
+	layer.add_child(label)
+	add_child(layer)
+	_debug_overlay_layer = layer
+	_debug_overlay_label = label
+
+
+func _compute_generator_fill_percent() -> float:
+	var total_fill: float = 0.0
+	var active_count: int = 0
+	if _engine_player != null and _engine_player.playing and not _engine_player.stream_paused and _engine_playback != null:
+		var cap_e: int = maxi(int(ENGINE_BUFFER_SEC * MIX_RATE), 1)
+		var avail_e: int = _engine_playback.get_frames_available()
+		total_fill += clampf(float(cap_e - avail_e) / float(cap_e), 0.0, 1.0)
+		active_count += 1
+	if _road_player != null and _road_player.playing and not _road_player.stream_paused and _road_playback != null:
+		var cap_r: int = maxi(int(ROAD_BUFFER_SEC * MIX_RATE), 1)
+		var avail_r: int = _road_playback.get_frames_available()
+		total_fill += clampf(float(cap_r - avail_r) / float(cap_r), 0.0, 1.0)
+		active_count += 1
+	if _ambient_player != null and _ambient_player.playing and not _ambient_player.stream_paused and _ambient_playback != null:
+		var cap_a: int = maxi(int(AMBIENT_BUFFER_SEC * MIX_RATE), 1)
+		var avail_a: int = _ambient_playback.get_frames_available()
+		total_fill += clampf(float(cap_a - avail_a) / float(cap_a), 0.0, 1.0)
+		active_count += 1
+	if _rival_player != null and _rival_player.playing and not _rival_player.stream_paused and _rival_playback != null:
+		var cap_v: int = maxi(int(RIVAL_BUFFER_SEC * MIX_RATE), 1)
+		var avail_v: int = _rival_playback.get_frames_available()
+		total_fill += clampf(float(cap_v - avail_v) / float(cap_v), 0.0, 1.0)
+		active_count += 1
+	if active_count == 0:
+		return 0.0
+	return (total_fill / float(active_count)) * 100.0
+
+
+func _compute_generator_skips() -> int:
+	var skips: int = 0
+	if _engine_playback != null:
+		skips += _engine_playback.get_skips()
+	if _road_playback != null:
+		skips += _road_playback.get_skips()
+	if _ambient_playback != null:
+		skips += _ambient_playback.get_skips()
+	if _rival_playback != null:
+		skips += _rival_playback.get_skips()
+	return skips
+
+
+func _update_debug_overlay() -> void:
+	if _debug_overlay_label == null or not is_instance_valid(_debug_overlay_label):
+		return
+	var fps: int = int(Engine.get_frames_per_second())
+	var active_gens: int = get_active_generator_count()
+	var fill_pct: float = _compute_generator_fill_percent()
+	var skips: int = _compute_generator_skips()
+	_debug_overlay_label.text = "%s\nFPS: %d  Frame: %.2f ms\nGens: %d  BufFill: %.1f%%  Skips: %d\nImpactLat: %.2f ms" % [
+		_build_stamp,
+		fps,
+		_last_frame_ms,
+		active_gens,
+		fill_pct,
+		skips,
+		_last_impact_latency_ms,
+	]
 
 
 # --- Procedural fill hooks (zero allocation per block) ---
@@ -1578,6 +1750,8 @@ func _fill_sfx_block(out_mono: PackedFloat32Array, frames: int) -> void:
 
 
 func _fill_generators() -> void:
+	if _suspended:
+		return
 	if _engine_playback == null or _road_playback == null or _ambient_playback == null:
 		return
 

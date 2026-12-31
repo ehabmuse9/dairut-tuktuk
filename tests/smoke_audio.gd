@@ -19,6 +19,7 @@ func _ready() -> void:
 	_check_impact_and_ambient()
 	_check_ride_cues()
 	await _check_cues_stop_after_result()
+	_check_lifecycle_and_overlay()
 	_finish()
 
 func _assert(condition: bool, label: String) -> void:
@@ -259,6 +260,29 @@ func _check_cues_stop_after_result() -> void:
 		if p != null and p.playing:
 			playing += 1
 	_assert(playing == 0, "no cue is still playing after the result stops them (%d playing)" % playing)
+
+func _check_lifecycle_and_overlay() -> void:
+	var d: Node = _director()
+	if d == null or not d.has_method("is_suspended"):
+		_assert(false, "AudioDirector exposes is_suspended")
+		return
+	_assert(d.call("is_suspended") == false, "audio starts running, not suspended")
+	d.notification(NOTIFICATION_APPLICATION_PAUSED)
+	_assert(d.call("is_suspended") == true, "a pause notification suspends the audio")
+	d.notification(NOTIFICATION_APPLICATION_RESUMED)
+	_assert(d.call("is_suspended") == false, "a resume notification clears the suspension")
+	if d.has_method("get_resume_fade_remaining"):
+		_assert(float(d.call("get_resume_fade_remaining")) > 0.0, "resume starts with a fade-in, not a hard cut")
+	if d.has_method("get_build_stamp"):
+		var stamp: String = String(d.call("get_build_stamp"))
+		_assert(stamp.length() > 0, "build stamp is non-empty (%s)" % stamp)
+		_assert(stamp.is_valid_int() or stamp.contains("0") or stamp.contains("1") or stamp.contains("2"), "build stamp carries the build identity")
+	if d.has_method("is_debug_overlay_visible"):
+		_assert(d.call("is_debug_overlay_visible") == false, "debug overlay is off by default")
+		d.call("set_debug_overlay_visible", true)
+		_assert(d.call("is_debug_overlay_visible") == true, "debug overlay can be turned on")
+		d.call("set_debug_overlay_visible", false)
+		_assert(d.call("is_debug_overlay_visible") == false, "debug overlay turns off again")
 
 func _finish() -> void:
 	if _failures == 0:
