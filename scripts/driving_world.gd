@@ -29,6 +29,8 @@ const SIDE_CORRIDOR_MAX_Z := -104.0
 const PEDESTRIAN_COUNT := 14
 const SHOPKEEPER_COUNT := 8
 const FORK_VISIBILITY_END := 70.0
+const SIGN_VISIBILITY_END := 70.0
+const RIVAL_RESOLVE_RETRY_INTERVAL := 0.5
 
 var _vc_matte_material: StandardMaterial3D
 var _iron_material: StandardMaterial3D
@@ -56,6 +58,7 @@ var _player_kit: Node3D
 var _rival_kit: Node3D
 var _player_target: Node3D
 var _rival_target: Node3D
+var _rival_resolve_cooldown := 0.0
 var _dressing_root: Node3D
 
 func _ready() -> void:
@@ -65,7 +68,7 @@ func _ready() -> void:
 	if ride_manager != null:
 		ride_manager.modal_state_changed.connect(_on_modal_state_changed)
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if tuktuk != null:
 		if ride_manager != null and ride_manager.is_driving_blocked():
 			tuktuk.set_throttle(false)
@@ -84,8 +87,11 @@ func _physics_process(_delta: float) -> void:
 			tuktuk.set_brake(brake_held)
 			tuktuk.set_steer(steer)
 
-	_sync_tuktuk_kits()
-	_sync_tuktuk_kits.call_deferred()
+	if _rival_resolve_cooldown > 0.0:
+		_rival_resolve_cooldown = maxf(0.0, _rival_resolve_cooldown - delta)
+
+	_sync_tuktuk_kits(true)
+	_sync_tuktuk_kits.call_deferred(false)
 
 func _on_modal_state_changed(_is_modal: bool) -> void:
 	_clear_driving_touches()
@@ -112,7 +118,7 @@ func _process(delta: float) -> void:
 	if _char_count > 0:
 		_update_characters(delta)
 
-	_sync_tuktuk_kits()
+	_sync_tuktuk_kits(false)
 
 	if tuktuk == null:
 		return
@@ -125,36 +131,46 @@ func _process(delta: float) -> void:
 		tuktuk.steer_smoothed,
 	]
 
-func _sync_tuktuk_kits() -> void:
-	if _player_kit != null:
+func _sync_tuktuk_kits(allow_rival_search: bool = false) -> void:
+	if _player_kit != null and is_instance_valid(_player_kit):
 		if _player_target == null or not is_instance_valid(_player_target):
 			_player_target = _resolve_player_target()
-		if _player_target != null:
+		if _player_target != null and is_instance_valid(_player_target):
+			_player_kit.visible = true
 			_player_kit.global_transform = _player_target.global_transform
+		else:
+			_player_kit.visible = false
 
-	if _rival_kit != null:
+	if _rival_kit != null and is_instance_valid(_rival_kit):
 		if _rival_target == null or not is_instance_valid(_rival_target):
-			_rival_target = _resolve_rival_target()
-		if _rival_target != null:
+			_rival_target = null
+			_rival_kit.visible = false
+			if allow_rival_search and _rival_resolve_cooldown <= 0.0:
+				_rival_resolve_cooldown = RIVAL_RESOLVE_RETRY_INTERVAL
+				_rival_target = _resolve_rival_target()
+		if _rival_target != null and is_instance_valid(_rival_target):
+			_rival_kit.visible = true
 			_rival_kit.global_transform = _rival_target.global_transform
+		else:
+			_rival_kit.visible = false
 
 func _resolve_player_target() -> Node3D:
-	if tuktuk == null:
+	if tuktuk == null or not is_instance_valid(tuktuk):
 		return null
 	var body := tuktuk.get_node_or_null("Body") as Node3D
-	if body != null:
+	if body != null and is_instance_valid(body):
 		return body
 	return tuktuk
 
 func _resolve_rival_target() -> Node3D:
 	for candidate_name in ["RivalTuktuk", "Rival", "RivalTukTuk", "RivalVehicle"]:
 		var node := get_node_or_null(candidate_name) as Node3D
-		if node != null and node != tuktuk:
+		if node != null and is_instance_valid(node) and node != tuktuk:
 			return node
 
 	for child in find_children("*", "Node3D", true, false):
 		var n3d := child as Node3D
-		if n3d == null or n3d == tuktuk:
+		if n3d == null or not is_instance_valid(n3d) or n3d == tuktuk:
 			continue
 		if _dressing_root != null and (_dressing_root == n3d or _dressing_root.is_ancestor_of(n3d)):
 			continue
@@ -280,6 +296,27 @@ func _create_multimesh_instance(
 ## poles/wires, buildings, shopfronts, characters, tuk-tuk kits, fork dressing,
 ## and atmosphere are built here.
 func _build_street_dressing() -> void:
+	if _dressing_root != null and is_instance_valid(_dressing_root):
+		var prev_parent := _dressing_root.get_parent()
+		if prev_parent != null:
+			prev_parent.remove_child(_dressing_root)
+		_dressing_root.queue_free()
+		_dressing_root = null
+	var existing_root := get_node_or_null("T05Dressing")
+	if existing_root != null:
+		remove_child(existing_root)
+		existing_root.queue_free()
+
+	_char_heads_mm = null
+	_char_torsos_mm = null
+	_char_legs_mm = null
+	_char_count = 0
+	_player_kit = null
+	_rival_kit = null
+	_player_target = null
+	_rival_target = null
+	_rival_resolve_cooldown = 0.0
+
 	var dressing_root := Node3D.new()
 	dressing_root.name = "T05Dressing"
 	add_child(dressing_root)
@@ -818,9 +855,10 @@ func _build_buildings(parent: Node3D) -> void:
 				rooftop_trim_colors.append(b_color)
 
 		# Windows (3 per floor, spaced 2.4 m along z, sill 1.0 m above floor) and shutters (60%).
+		# Embedded 1 cm into the wall face so no back face is coplanar; outer face protrudes cleanly.
 		var floor_count := 2 if height < 8.0 else 3
-		var win_x := side * (facade_x_abs - 0.04)
-		var shutter_x := side * (facade_x_abs - 0.055)
+		var win_x := side * (facade_x_abs - 0.03) # depth 0.08 -> 7 cm proud, 1 cm inside wall
+		var shutter_x := side * (facade_x_abs - 0.035) # depth 0.05 -> 6 cm proud, no coplanar face
 		var use_teal := b_idx % 2 == 0
 
 		for fl in floor_count:
@@ -1025,11 +1063,11 @@ func _build_shops(parent: Node3D) -> void:
 	_sign_dark_material.roughness = 0.78
 
 	var sign_cream_mesh := BoxMesh.new()
-	sign_cream_mesh.size = Vector3(0.08, 0.6, 3.6)
+	sign_cream_mesh.size = Vector3(0.10, 0.6, 3.6)
 	sign_cream_mesh.material = sign_cream_mat
 
 	var sign_dark_mesh := BoxMesh.new()
-	sign_dark_mesh.size = Vector3(0.08, 0.6, 3.6)
+	sign_dark_mesh.size = Vector3(0.10, 0.6, 3.6)
 	sign_dark_mesh.material = _sign_dark_material
 
 	var opening_color := Color(0.05, 0.04, 0.04)
@@ -1074,8 +1112,9 @@ func _build_shops(parent: Node3D) -> void:
 	var awning_transforms: Array[Transform3D] = []
 	var awning_cols: Array[Color] = []
 
-	var opening_scale := Vector3(0.09, 2.2, 3.2)
-	var counter_scale := Vector3(0.5, 0.9, 2.8)
+	# Sunk 5 cm below pavement so no gap can open under a shopfront.
+	var opening_scale := Vector3(0.16, 2.25, 3.2)
+	var counter_scale := Vector3(0.5, 0.95, 2.8)
 	var crate_z_offsets: Array[float] = [-1.65, -1.25, 1.55]
 	var crate_scales: Array[Vector3] = [
 		Vector3(0.45, 0.36, 0.45),
@@ -1102,32 +1141,33 @@ func _build_shops(parent: Node3D) -> void:
 		shop_node.position = shop_pos
 		shops_root.add_child(shop_node)
 
-		# Dark opening: 3.2 m wide, 2.2 m high, proud of the facade so it never z-fights.
-		var open_pos := Vector3(side * (facade_x_abs - 0.085), 1.1, z_center)
+		# Dark opening: embedded 5 cm into wall, protruding 11 cm proud, sunk 5 cm below pavement.
+		var open_pos := Vector3(side * (facade_x_abs - 0.03), 1.075, z_center)
 		if not _intersects_side_corridor(open_pos, opening_scale * 0.5):
 			fixture_transforms.append(Transform3D(Basis.IDENTITY.scaled(opening_scale), open_pos))
 			fixture_colors.append(opening_color)
 
-		# Counter: 2.8 x 0.9 x 0.5 m at y = 0.45.
-		var counter_pos := Vector3(side * (facade_x_abs - 0.35), 0.45, z_center)
+		# Counter: 2.8 x 0.95 x 0.5 m at y = 0.425 (sunk 5 cm below pavement, top at 0.90).
+		var counter_pos := Vector3(side * (facade_x_abs - 0.35), 0.425, z_center)
 		if not _intersects_side_corridor(counter_pos, counter_scale * 0.5):
 			fixture_transforms.append(Transform3D(Basis.IDENTITY.scaled(counter_scale), counter_pos))
 			fixture_colors.append(counter_colors[i % counter_colors.size()])
 
-		# Three small goods crates or display boxes per shop.
+		# Three small goods crates or display boxes per shop, sunk 5 cm below pavement.
 		for c_idx in crate_z_offsets.size():
-			var c_scale := crate_scales[(i + c_idx) % crate_scales.size()]
+			var base_scale := crate_scales[(i + c_idx) % crate_scales.size()]
+			var c_scale := Vector3(base_scale.x, base_scale.y + 0.05, base_scale.z)
 			var c_pos := Vector3(
 				side * (facade_x_abs - 0.35 - (0.05 if c_idx == 1 else 0.0)),
-				c_scale.y * 0.5,
+				base_scale.y * 0.5 - 0.025,
 				z_center + crate_z_offsets[c_idx]
 			)
 			if not _intersects_side_corridor(c_pos, c_scale * 0.5):
 				fixture_transforms.append(Transform3D(Basis.IDENTITY.scaled(c_scale), c_pos))
 				fixture_colors.append(crate_colors[(i * 3 + c_idx) % crate_colors.size()])
 
-		# Awning: 4.0 m wide, 1.4 m deep, at y = 2.7 m, sloped toward road, 1 slab + 3 white stripes.
-		var awning_center := Vector3(side * (facade_x_abs - 0.7), 2.7, z_center)
+		# Awning: anchored ~3 cm into the tilted shopfront face (no floating gap at 14 deg tilt).
+		var awning_center := Vector3(side * (facade_x_abs - 0.65), 2.7, z_center)
 		if not _intersects_side_corridor(awning_center, Vector3(0.7, 0.0, 2.0)):
 			var tilt_basis := Basis.IDENTITY.rotated(Vector3.BACK, side * deg_to_rad(14.0))
 			awning_transforms.append(Transform3D(tilt_basis * slab_scale_basis, awning_center))
@@ -1138,12 +1178,12 @@ func _build_shops(parent: Node3D) -> void:
 					awning_transforms.append(Transform3D(tilt_basis * stripe_scale_basis, st_pos))
 					awning_cols.append(stripe_white)
 
-		# Sign board (3.6 x 0.6 m at y = 3.35 m). At z = -60, mount just outside the floor-1 balcony rail.
+		# Sign board (3.6 x 0.6 x 0.10 m at y = 3.35 m), anchored into the facade/balcony rail.
 		var use_dark_board := i % 2 == 1
-		var sign_world_x := side * (11.34 if is_equal_approx(z_center, -60.0) else (facade_x_abs - 0.06))
+		var sign_world_x := side * (11.36 if is_equal_approx(z_center, -60.0) else (facade_x_abs - 0.03))
 		var sign_local_x := sign_world_x - shop_pos.x
 		var sign_world_pos := Vector3(sign_world_x, 3.35, z_center)
-		if not _intersects_side_corridor(sign_world_pos, Vector3(0.04, 0.0, 1.8)):
+		if not _intersects_side_corridor(sign_world_pos, Vector3(0.05, 0.0, 1.8)):
 			var sign_board := MeshInstance3D.new()
 			sign_board.name = "SignBoard"
 			sign_board.mesh = sign_dark_mesh if use_dark_board else sign_cream_mesh
@@ -1156,17 +1196,18 @@ func _build_shops(parent: Node3D) -> void:
 			sign_label.text = label_text
 			sign_label.font = sign_font
 			sign_label.font_size = 64
+			sign_label.fixed_size = false
 			sign_label.pixel_size = 0.008
-			sign_label.outline_size = 8
+			sign_label.outline_size = 0
 			sign_label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 			sign_label.double_sided = false
 			sign_label.text_direction = TextServer.DIRECTION_RTL
 			sign_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			sign_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 			sign_label.modulate = sign_cream_color if use_dark_board else sign_dark_color
-			sign_label.outline_modulate = Color(0.08, 0.06, 0.05) if use_dark_board else Color(0.96, 0.92, 0.80)
 			sign_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			sign_label.position = Vector3(sign_local_x - side * 0.06, 3.35, 0.0)
+			sign_label.visibility_range_end = SIGN_VISIBILITY_END
+			sign_label.position = Vector3(sign_local_x - side * 0.07, 3.35, 0.0)
 			sign_label.rotation = Vector3(0.0, -side * PI * 0.5, 0.0)
 			shop_node.add_child(sign_label)
 
@@ -1452,7 +1493,8 @@ func _build_tuktuk_kits(parent: Node3D) -> void:
 
 	_player_target = _resolve_player_target()
 	_rival_target = _resolve_rival_target()
-	_sync_tuktuk_kits()
+	_rival_resolve_cooldown = RIVAL_RESOLVE_RETRY_INTERVAL if _rival_target == null else 0.0
+	_sync_tuktuk_kits(false)
 
 func _create_tuktuk_kit_rig(
 	rig_name: String,
@@ -1467,18 +1509,18 @@ func _create_tuktuk_kit_rig(
 	rig.name = rig_name
 	rig.top_level = true
 
-	# Exactly 10 cosmetic MeshInstance3D primitives per rig; canopy top = 1.91 m (< 2.0 m).
+	# Exactly 10 cosmetic MeshInstance3D primitives per rig; canopy top = 1.91 m (< 2.0 m), no shadows.
 	var parts: Array = [
-		["Canopy", canopy_mesh, Vector3(0.0, 1.85, 0.0), GeometryInstance3D.SHADOW_CASTING_SETTING_ON],
-		["SidePanelLeft", panel_mesh, Vector3(-0.70, 0.90, 0.0), GeometryInstance3D.SHADOW_CASTING_SETTING_ON],
-		["SidePanelRight", panel_mesh, Vector3(0.70, 0.90, 0.0), GeometryInstance3D.SHADOW_CASTING_SETTING_ON],
-		["PostFrontLeft", post_mesh, Vector3(-0.62, 1.38, -0.78), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
-		["PostFrontRight", post_mesh, Vector3(0.62, 1.38, -0.78), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
-		["PostRearLeft", post_mesh, Vector3(-0.62, 1.38, 0.78), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
-		["PostRearRight", post_mesh, Vector3(0.62, 1.38, 0.78), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
-		["RearBench", bench_mesh, Vector3(0.0, 0.65, 0.70), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
-		["RearBackrest", backrest_mesh, Vector3(0.0, 0.98, 0.88), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
-		["RearBumper", bumper_mesh, Vector3(0.0, 0.42, 0.96), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+		["Canopy", canopy_mesh, Vector3(0.0, 1.85, 0.0)],
+		["SidePanelLeft", panel_mesh, Vector3(-0.70, 0.90, 0.0)],
+		["SidePanelRight", panel_mesh, Vector3(0.70, 0.90, 0.0)],
+		["PostFrontLeft", post_mesh, Vector3(-0.62, 1.38, -0.78)],
+		["PostFrontRight", post_mesh, Vector3(0.62, 1.38, -0.78)],
+		["PostRearLeft", post_mesh, Vector3(-0.62, 1.38, 0.78)],
+		["PostRearRight", post_mesh, Vector3(0.62, 1.38, 0.78)],
+		["RearBench", bench_mesh, Vector3(0.0, 0.65, 0.70)],
+		["RearBackrest", backrest_mesh, Vector3(0.0, 0.98, 0.88)],
+		["RearBumper", bumper_mesh, Vector3(0.0, 0.42, 0.96)],
 	]
 
 	for part in parts:
@@ -1486,7 +1528,7 @@ func _create_tuktuk_kit_rig(
 		inst.name = part[0]
 		inst.mesh = part[1]
 		inst.position = part[2]
-		inst.cast_shadow = part[3]
+		inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		rig.add_child(inst)
 
 	return rig
@@ -1520,25 +1562,25 @@ func _build_fork_area(parent: Node3D) -> void:
 		b_inst.visibility_range_end = FORK_VISIBILITY_END
 		fork_root.add_child(b_inst)
 
-	# Two primitive shopfronts facing the fork (no extra Label3D so total Label3D stays 10).
+	# Two primitive shopfronts facing the fork (anchored into wall, sunk 5 cm below pavement, no Label3D).
 	var opening_mesh := BoxMesh.new()
-	opening_mesh.size = Vector3(3.0, 2.2, 0.08)
+	opening_mesh.size = Vector3(3.0, 2.25, 0.14)
 	opening_mesh.material = _sign_dark_material
 
 	var awning_mesh_a := BoxMesh.new()
-	awning_mesh_a.size = Vector3(3.6, 0.08, 1.2)
+	awning_mesh_a.size = Vector3(3.6, 0.08, 1.24)
 	awning_mesh_a.material = _player_panel_material
 
 	var awning_mesh_b := BoxMesh.new()
-	awning_mesh_b.size = Vector3(3.6, 0.08, 1.2)
+	awning_mesh_b.size = Vector3(3.6, 0.08, 1.24)
 	awning_mesh_b.material = _rival_panel_material
 
 	var counter_mesh_a := BoxMesh.new()
-	counter_mesh_a.size = Vector3(2.6, 0.85, 0.45)
+	counter_mesh_a.size = Vector3(2.6, 0.90, 0.45)
 	counter_mesh_a.material = _palette_materials[2]
 
 	var counter_mesh_b := BoxMesh.new()
-	counter_mesh_b.size = Vector3(2.6, 0.85, 0.45)
+	counter_mesh_b.size = Vector3(2.6, 0.90, 0.45)
 	counter_mesh_b.material = _palette_materials[3]
 
 	var fork_shops: Array = [
@@ -1555,9 +1597,9 @@ func _build_fork_area(parent: Node3D) -> void:
 		fork_root.add_child(shop_root)
 
 		var shop_parts: Array = [
-			["Opening", opening_mesh, Vector3(0.0, 1.1, out_dir * 0.05), Vector3(1.5, 1.1, 0.04)],
-			["Awning", s_def[4], Vector3(0.0, 2.65, out_dir * 0.6), Vector3(1.8, 0.04, 0.6)],
-			["Counter", s_def[5], Vector3(0.0, 0.425, out_dir * 0.35), Vector3(1.3, 0.425, 0.225)],
+			["Opening", opening_mesh, Vector3(0.0, 1.075, out_dir * 0.05), Vector3(1.5, 1.125, 0.07)],
+			["Awning", s_def[4], Vector3(0.0, 2.65, out_dir * 0.59), Vector3(1.8, 0.04, 0.62)],
+			["Counter", s_def[5], Vector3(0.0, 0.40, out_dir * 0.35), Vector3(1.3, 0.45, 0.225)],
 		]
 		for sp in shop_parts:
 			var local_pos: Vector3 = sp[2]
