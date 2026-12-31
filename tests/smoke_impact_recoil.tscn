@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/smoke_impact_recoil.gd" id="1_recoil"]
+
+[node name="SmokeImpactRecoil" type="Node"]
+script = ExtResource("1_recoil")

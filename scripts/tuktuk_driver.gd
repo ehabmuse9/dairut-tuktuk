@@ -38,6 +38,12 @@ extends CharacterBody3D
 @export var lean_into_turn := false     ## true flips the roll to motorcycle style
 
 const LAT_REFERENCE := 10.0             ## m/s^2 of lateral acceleration for full roll
+const IMPACT_DURATION := 0.30           ## s total duration of the recoil transient
+const IMPACT_PITCH_DEG := 6.0           ## deg extra nose dive at full strength
+const IMPACT_ROLL_DEG := 7.0            ## deg extra roll away from impact at full strength
+const IMPACT_KNOCKBACK_SPEED := 2.2     ## m/s transient backward speed offset at full strength
+const IMPACT_MAX_PITCH_DEG := 12.0      ## deg clamp on combined visual pitch
+const IMPACT_MAX_ROLL_DEG := 20.0       ## deg clamp on combined visual roll
 
 @onready var body: Node3D = $Body
 @onready var front_wheel: Node3D = $Body/FrontWheel
@@ -53,6 +59,12 @@ var _brake := false
 var _brake_hold := 0.0
 var _prev_speed := 0.0
 var _gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)
+var _base_roll_rad: float = 0.0
+var _base_pitch_rad: float = 0.0
+var _impact_timer: float = 0.0
+var _impact_strength: float = 0.0
+var _impact_roll_side: float = 1.0
+var _impact_speed_offset: float = 0.0
 
 func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
@@ -60,6 +72,8 @@ func _ready() -> void:
 	floor_max_angle = deg_to_rad(50.0)
 	rotation.y = heading
 	_prev_speed = speed
+	_base_roll_rad = body.rotation.z
+	_base_pitch_rad = body.rotation.x
 
 func set_throttle(held: bool) -> void:
 	_throttle = held
@@ -73,6 +87,19 @@ func set_brake(held: bool) -> void:
 func set_steer(value: float) -> void:
 	steer_input = clampf(value, -1.0, 1.0)
 
+func apply_impact(strength: float, approach_dir: Vector3) -> void:
+	if is_nan(strength):
+		return
+	var clamped: float = clampf(strength, 0.0, 1.0)
+	if clamped <= 0.0:
+		return
+	var current_env: float = _impact_envelope()
+	if clamped >= current_env:
+		var local_dir: Vector3 = global_transform.basis.inverse() * approach_dir
+		_impact_roll_side = 1.0 if local_dir.x >= 0.0 else -1.0
+		_impact_strength = clamped
+		_impact_timer = IMPACT_DURATION
+
 func _physics_process(delta: float) -> void:
 	_update_steering(delta)
 	_update_speed(delta)
@@ -80,6 +107,7 @@ func _physics_process(delta: float) -> void:
 	_update_visuals(delta)
 	_apply_motion(delta)
 	_prev_speed = speed
+	_advance_impact(delta)
 
 func _update_steering(delta: float) -> void:
 	var blend := 1.0 - exp(-steer_response * delta)
@@ -108,6 +136,12 @@ func _update_speed(delta: float) -> void:
 
 	speed = clampf(speed, -max_reverse_speed, max_speed)
 
+	if _impact_timer > 0.0 and speed > 0.0:
+		var knockback: float = IMPACT_KNOCKBACK_SPEED * _impact_envelope()
+		_impact_speed_offset = -minf(knockback, speed)
+	else:
+		_impact_speed_offset = 0.0
+
 func _update_heading(delta: float) -> void:
 	var speed_for_steering := clampf(absf(speed) / steer_speed_full, 0.0, 1.0)
 	var speed_ratio := clampf(absf(speed) / max_speed, 0.0, 1.0)
@@ -130,8 +164,20 @@ func _update_visuals(delta: float) -> void:
 	var pitch_scale := max_dive_deg if long_accel < 0.0 else max_squat_deg
 	var pitch_target := clampf(long_accel / brake_decel, -1.0, 1.0) * pitch_scale
 
-	body.rotation.z = lerpf(body.rotation.z, deg_to_rad(roll_target), 1.0 - exp(-roll_response * delta))
-	body.rotation.x = lerpf(body.rotation.x, deg_to_rad(pitch_target), 1.0 - exp(-pitch_response * delta))
+	_base_roll_rad = lerpf(_base_roll_rad, deg_to_rad(roll_target), 1.0 - exp(-roll_response * delta))
+	_base_pitch_rad = lerpf(_base_pitch_rad, deg_to_rad(pitch_target), 1.0 - exp(-pitch_response * delta))
+
+	if _impact_timer > 0.0:
+		var envelope: float = _impact_envelope()
+		var impact_roll_rad: float = deg_to_rad(_impact_roll_side * IMPACT_ROLL_DEG * envelope)
+		var impact_pitch_rad: float = deg_to_rad(-IMPACT_PITCH_DEG * envelope)
+		var max_roll_rad: float = deg_to_rad(IMPACT_MAX_ROLL_DEG)
+		var max_pitch_rad: float = deg_to_rad(IMPACT_MAX_PITCH_DEG)
+		body.rotation.z = clampf(_base_roll_rad + impact_roll_rad, -max_roll_rad, max_roll_rad)
+		body.rotation.x = clampf(_base_pitch_rad + impact_pitch_rad, -max_pitch_rad, max_pitch_rad)
+	else:
+		body.rotation.z = _base_roll_rad
+		body.rotation.x = _base_pitch_rad
 
 	if front_wheel:
 		front_wheel.rotation.y = deg_to_rad(-steer_smoothed * 22.0)
@@ -139,13 +185,27 @@ func _update_visuals(delta: float) -> void:
 func _apply_motion(delta: float) -> void:
 	# Root basis is yaw only, so the forward vector stays horizontal.
 	var forward := -global_transform.basis.z
-	velocity.x = forward.x * speed
-	velocity.z = forward.z * speed
+	var effective_speed: float = speed if _impact_speed_offset == 0.0 else speed + _impact_speed_offset
+	velocity.x = forward.x * effective_speed
+	velocity.z = forward.z * effective_speed
 	if is_on_floor():
 		velocity.y = -0.5
 	else:
 		velocity.y -= _gravity * delta
 	move_and_slide()
+
+func _impact_envelope() -> float:
+	if _impact_timer <= 0.0 or _impact_strength <= 0.0:
+		return 0.0
+	var ratio: float = clampf(_impact_timer / IMPACT_DURATION, 0.0, 1.0)
+	return ratio * ratio * _impact_strength
+
+func _advance_impact(delta: float) -> void:
+	if _impact_timer <= 0.0:
+		return
+	_impact_timer = maxf(0.0, _impact_timer - maxf(delta, 0.0))
+	if _impact_timer == 0.0:
+		_impact_strength = 0.0
 
 ## Current roll of the visual body, in degrees, for tests and HUD.
 func body_roll_degrees() -> float:

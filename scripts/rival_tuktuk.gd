@@ -541,6 +541,36 @@ func _evaluate_player_impact(
 	_visual_slew_elapsed = 0.0
 	_apply_visual_slew()
 
+	var impact_target: Node = null
+	var ref_private: Variant = get("_player")
+	if ref_private is Node:
+		var node_private: Node = ref_private as Node
+		if node_private.has_method("apply_impact"):
+			impact_target = node_private
+	if impact_target == null:
+		var ref_public: Variant = get("player")
+		if ref_public is Node:
+			var node_public: Node = ref_public as Node
+			if node_public.has_method("apply_impact"):
+				impact_target = node_public
+	if impact_target == null and is_inside_tree():
+		var grouped: Node = get_tree().get_first_node_in_group("player")
+		if grouped != null and grouped.has_method("apply_impact"):
+			impact_target = grouped
+	if impact_target == null:
+		var parent_node: Node = get_parent()
+		if parent_node != null:
+			var named_player: Node = parent_node.get_node_or_null("Player")
+			if named_player != null and named_player.has_method("apply_impact"):
+				impact_target = named_player
+			else:
+				for sibling: Node in parent_node.get_children():
+					if sibling != self and sibling.has_method("apply_impact"):
+						impact_target = sibling
+						break
+	if impact_target != null and impact_target.has_method("apply_impact"):
+		impact_target.call("apply_impact", strength, to_rival_dir)
+
 	impact_occurred.emit(strength, to_rival_dir)
 
 func _advance_deterministic(delta: float, effective_speed: float, dropoff: Vector3) -> void:
