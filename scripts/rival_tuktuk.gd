@@ -15,6 +15,7 @@ extends CharacterBody3D
 ## advance_for_test(delta)) runs the swept physics collision response path.
 
 signal rival_arrived
+signal impact_occurred(strength: float, approach_dir: Vector3)
 
 const START_POSITION := Vector3(0.0, 0.0, -95.0)
 const FORK_EXIT_POSITION := Vector3(0.0, 0.0, -205.0)
@@ -49,6 +50,20 @@ const DODGE_CLEARANCE_X := 1.40
 const DODGE_LATERAL_OFFSET := 2.0
 const DODGE_RETREAT_MARGIN := 0.12
 const DODGE_STALL_FLIP_DELAY := 0.25
+
+const IMPACT_MIN_PLAYER_APPROACH := 1.0
+const IMPACT_MIN_RELATIVE_CLOSING := 1.0
+const IMPACT_FULL_RELATIVE_CLOSING := 5.0
+const IMPACT_COOLDOWN := 0.45
+const IMPACT_REARM_SEPARATION := 0.12
+const IMPACT_REARM_LOW_CLOSING := 0.5
+const IMPACT_REARM_LOW_TIME := 0.1
+const IMPACT_VISUAL_DURATION := 0.30
+const IMPACT_VISUAL_YAW_DEG := 3.5
+const IMPACT_VISUAL_ROLL_DEG := 2.0
+const IMPACT_VISUAL_PITCH_DEG := 1.2
+const IMPACT_VISUAL_SHOVE := 0.06
+const IMPACT_VISUAL_DECAY := 10.0
 
 const RIVAL_PHYSICS_PRIORITY := -100
 const BLOCKER_COLLISION_PRIORITY := 0.5
@@ -98,10 +113,22 @@ var _dodge_retreating: bool = false
 var _collision_count: int = 0
 var _current_speed: float = 0.0
 
+var _impact_armed: bool = true
+var _impact_contact_prev: bool = false
+var _impact_cooldown_timer: float = 0.0
+var _impact_low_closing_timer: float = 0.0
+var _impact_count: int = 0
+var _visual_root: Node3D = null
+var _visual_slew_timer: float = 0.0
+var _visual_slew_elapsed: float = 0.0
+var _visual_slew_strength: float = 0.0
+var _visual_slew_side: float = 1.0
+
 var _has_last_player_pos: bool = false
 var _last_player_pos: Vector3 = Vector3.ZERO
 
 func _ready() -> void:
+	add_to_group("rival_tuktuk")
 	_configure_physics()
 	_build_body()
 	_build_blocker()
@@ -124,6 +151,7 @@ func _physics_process(delta: float) -> void:
 	_ensure_blocker_attached()
 	if _pending_blocker_enable and not _arrived:
 		_try_enable_blocker()
+	_update_impact_feedback(delta)
 	_in_physics_process = true
 	advance(delta)
 	_in_physics_process = false
@@ -154,6 +182,7 @@ func advance_for_test(delta: float) -> void:
 	_ensure_blocker_attached()
 	if _pending_blocker_enable and not _arrived:
 		_try_enable_blocker()
+	_update_impact_feedback(delta)
 	_in_physics_process = true
 	advance(delta)
 	_in_physics_process = false
@@ -197,6 +226,17 @@ func reset_rival() -> void:
 	_dodge_retreating = false
 	_collision_count = 0
 	_current_speed = 0.0
+	_impact_armed = true
+	_impact_contact_prev = false
+	_impact_cooldown_timer = 0.0
+	_impact_low_closing_timer = 0.0
+	_impact_count = 0
+	_visual_slew_timer = 0.0
+	_visual_slew_elapsed = 0.0
+	_visual_slew_strength = 0.0
+	_visual_slew_side = 1.0
+	if _visual_root != null and is_instance_valid(_visual_root):
+		_visual_root.transform = Transform3D.IDENTITY
 	_has_last_player_pos = false
 	_last_player_pos = Vector3.ZERO
 	velocity = Vector3.ZERO
@@ -229,6 +269,9 @@ func get_current_speed() -> float:
 
 func get_collision_count() -> int:
 	return _collision_count
+
+func get_impact_count() -> int:
+	return _impact_count
 
 func is_dodging() -> bool:
 	return _dodge_timer > 0.0
@@ -388,6 +431,117 @@ func _sync_blocker() -> void:
 	var basis_yaw := Basis(Vector3.UP, rotation.y)
 	_blocker.global_transform = Transform3D(basis_yaw, global_position)
 	_blocker.force_update_transform()
+
+func _update_impact_feedback(delta: float) -> void:
+	if delta <= 0.0:
+		return
+	if _impact_cooldown_timer > 0.0:
+		_impact_cooldown_timer = maxf(0.0, _impact_cooldown_timer - delta)
+	if _visual_slew_strength > 0.0:
+		_visual_slew_timer = maxf(0.0, _visual_slew_timer - delta)
+		_visual_slew_elapsed += delta
+		_apply_visual_slew()
+
+func _apply_visual_slew() -> void:
+	var decay: float = exp(-IMPACT_VISUAL_DECAY * _visual_slew_elapsed)
+	if _visual_slew_strength <= 0.0 or decay < 0.01:
+		_reset_visual_slew()
+		return
+	if _visual_root == null or not is_instance_valid(_visual_root):
+		return
+	var envelope: float = _visual_slew_strength * decay
+	var yaw: float = -deg_to_rad(IMPACT_VISUAL_YAW_DEG) * envelope * _visual_slew_side
+	var roll: float = -deg_to_rad(IMPACT_VISUAL_ROLL_DEG) * envelope * _visual_slew_side
+	var pitch: float = deg_to_rad(IMPACT_VISUAL_PITCH_DEG) * envelope
+	_visual_root.position = Vector3(0.0, 0.0, -IMPACT_VISUAL_SHOVE * envelope)
+	_visual_root.rotation = Vector3(pitch, yaw, roll)
+
+func _reset_visual_slew() -> void:
+	_visual_slew_timer = 0.0
+	_visual_slew_elapsed = 0.0
+	_visual_slew_strength = 0.0
+	if _visual_root != null and is_instance_valid(_visual_root):
+		_visual_root.transform = Transform3D.IDENTITY
+
+func _player_relative_closing_speed(
+	player_step: Vector3,
+	moved: Vector3,
+	p_box: Dictionary,
+	delta: float
+) -> Dictionary:
+	if p_box.is_empty() or delta <= 0.0:
+		return {
+			"valid": false,
+			"to_rival_dir": Vector3.ZERO,
+			"player_approach": 0.0,
+			"rival_away": 0.0,
+			"relative_closing": 0.0,
+		}
+
+	var p_center: Vector3 = p_box["center"] as Vector3
+	var to_rival := Vector3(global_position.x - p_center.x, 0.0, global_position.z - p_center.z)
+	if to_rival.length_squared() <= 0.000001:
+		return {
+			"valid": false,
+			"to_rival_dir": Vector3.ZERO,
+			"player_approach": 0.0,
+			"rival_away": 0.0,
+			"relative_closing": 0.0,
+		}
+
+	var to_rival_dir: Vector3 = to_rival.normalized()
+	var inv_delta: float = 1.0 / delta
+	var player_approach: float = player_step.dot(to_rival_dir) * inv_delta
+	var rival_away: float = moved.dot(to_rival_dir) * inv_delta
+	var relative_closing: float = (player_step - moved).dot(to_rival_dir) * inv_delta
+	return {
+		"valid": true,
+		"to_rival_dir": to_rival_dir,
+		"player_approach": player_approach,
+		"rival_away": rival_away,
+		"relative_closing": relative_closing,
+	}
+
+func _evaluate_player_impact(
+	contact_now: bool,
+	player_step: Vector3,
+	moved: Vector3,
+	p_box: Dictionary,
+	delta: float
+) -> void:
+	if not contact_now or _impact_contact_prev:
+		return
+	if not _impact_armed or _impact_cooldown_timer > 0.0:
+		return
+
+	var closing_info: Dictionary = _player_relative_closing_speed(player_step, moved, p_box, delta)
+	if not bool(closing_info["valid"]):
+		return
+
+	var player_approach: float = float(closing_info["player_approach"])
+	var relative_closing: float = float(closing_info["relative_closing"])
+	if player_approach <= IMPACT_MIN_PLAYER_APPROACH:
+		return
+	if relative_closing <= IMPACT_MIN_RELATIVE_CLOSING:
+		return
+
+	var to_rival_dir: Vector3 = closing_info["to_rival_dir"] as Vector3
+	var denom: float = IMPACT_FULL_RELATIVE_CLOSING - IMPACT_MIN_RELATIVE_CLOSING
+	var strength: float = clampf((relative_closing - IMPACT_MIN_RELATIVE_CLOSING) / denom, 0.0, 1.0)
+
+	_impact_count += 1
+	_impact_cooldown_timer = IMPACT_COOLDOWN
+	_impact_armed = false
+	_impact_low_closing_timer = 0.0
+
+	var local_dir: Vector3 = global_transform.basis.inverse() * to_rival_dir
+	_visual_slew_side = 1.0 if local_dir.x >= 0.0 else -1.0
+	_visual_slew_strength = strength
+	_visual_slew_timer = IMPACT_VISUAL_DURATION
+	_visual_slew_elapsed = 0.0
+	_apply_visual_slew()
+
+	impact_occurred.emit(strength, to_rival_dir)
 
 func _advance_deterministic(delta: float, effective_speed: float, dropoff: Vector3) -> void:
 	var remaining: float = effective_speed * delta
@@ -615,8 +769,9 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 	if _blocker_enabled:
 		_sync_blocker()
 
+	var post_pen: float = -999.0
 	if not p_boxes.is_empty():
-		var post_pen: float = _max_player_penetration(new_pos, rotation.y, p_boxes)
+		post_pen = _max_player_penetration(new_pos, rotation.y, p_boxes)
 		if post_pen >= -CONTACT_TOLERANCE:
 			hit_blocker = true
 			has_blocker = true
@@ -624,6 +779,27 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 
 	var moved := Vector3(new_pos.x - prev_pos.x, 0.0, new_pos.z - prev_pos.z)
 	var forward_progress: float = moved.dot(lane_dir)
+
+	var contact_now: bool = not p_boxes.is_empty() and (pre_touching or player_reported_any or post_pen >= -CONTACT_TOLERANCE)
+	_evaluate_player_impact(contact_now, player_step, moved, p_box, delta)
+	_impact_contact_prev = contact_now
+	if not contact_now and not _impact_armed:
+		var separated: bool = post_pen <= -(CONTACT_TOLERANCE + IMPACT_REARM_SEPARATION)
+		if separated:
+			_impact_armed = true
+			_impact_low_closing_timer = 0.0
+		else:
+			var closing_info: Dictionary = _player_relative_closing_speed(player_step, moved, p_box, delta)
+			var rel_closing: float = float(closing_info["relative_closing"])
+			if rel_closing < IMPACT_REARM_LOW_CLOSING:
+				_impact_low_closing_timer += delta
+				if _impact_low_closing_timer >= IMPACT_REARM_LOW_TIME:
+					_impact_armed = true
+					_impact_low_closing_timer = 0.0
+			else:
+				_impact_low_closing_timer = 0.0
+	else:
+		_impact_low_closing_timer = 0.0
 
 	if hit_blocker:
 		_register_collision()
@@ -1046,6 +1222,7 @@ func _complete_arrival() -> void:
 	rival_arrived_first = true
 	_current_speed = 0.0
 	velocity = Vector3.ZERO
+	_reset_visual_slew()
 	_disable_blocker()
 	_set_world_pos(PARK_POSITION)
 	rotation = Vector3.ZERO
@@ -1063,6 +1240,10 @@ func _build_body() -> void:
 	col_shape.shape = box
 	col_shape.position = Vector3(0.0, HALF_HEIGHT + ROAD_CLEARANCE, 0.0)
 	add_child(col_shape)
+
+	_visual_root = Node3D.new()
+	_visual_root.name = "VisualBody"
+	add_child(_visual_root)
 
 	var body_mat := StandardMaterial3D.new()
 	body_mat.albedo_color = Color(0.82, 0.12, 0.12)
@@ -1124,7 +1305,10 @@ func _add_mesh(node_name: String, mesh: Mesh, pos: Vector3, rot: Vector3) -> voi
 	inst.mesh = mesh
 	inst.position = pos
 	inst.rotation = rot
-	add_child(inst)
+	if _visual_root != null and is_instance_valid(_visual_root):
+		_visual_root.add_child(inst)
+	else:
+		add_child(inst)
 
 func _resolve_nodes() -> void:
 	_ride_manager = get_node_or_null(ride_manager_path)

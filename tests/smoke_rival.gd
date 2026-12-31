@@ -68,15 +68,28 @@ func _check_start_position_and_facing() -> void:
 	)
 	_record(ok, "start_position_and_facing", "pos=%s" % str(_rival.global_position))
 
+func _count_meshes(node: Node) -> int:
+	var total: int = 0
+	for child: Node in node.get_children():
+		if child is MeshInstance3D:
+			total += 1
+		else:
+			total += _count_meshes(child)
+	return total
+
 func _check_has_matching_box_collider() -> void:
-	var meshes: int = 0
+	# Meshes may live under a cosmetic VisualBody node (the impact slew moves that
+	# node, never the collision body), so count them recursively.
+	var meshes: int = _count_meshes(_rival)
 	var colliders: Array[CollisionShape3D] = []
 	var bad: Array[String] = []
 	for child: Node in _rival.get_children():
 		if child is MeshInstance3D:
-			meshes += 1
+			pass
 		elif child is CollisionShape3D:
 			colliders.append(child as CollisionShape3D)
+		elif child is Node3D and child.name == "VisualBody":
+			pass
 		else:
 			bad.append("%s (%s)" % [child.name, child.get_class()])
 
