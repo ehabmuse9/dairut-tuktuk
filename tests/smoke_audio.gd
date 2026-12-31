@@ -15,6 +15,7 @@ func _ready() -> void:
 	_check_buses()
 	_check_limiter()
 	_check_render_block()
+	_check_engine_and_road()
 	_finish()
 
 func _assert(condition: bool, label: String) -> void:
@@ -85,6 +86,77 @@ func _check_render_block() -> void:
 			finite = false
 			break
 	_assert(finite, "render_block contains no NaN or Inf")
+
+func _rms_db(samples: PackedFloat32Array) -> float:
+	if samples.is_empty():
+		return -999.0
+	var sum: float = 0.0
+	for v: float in samples:
+		sum += v * v
+	var rms: float = sqrt(sum / float(samples.size()))
+	if rms <= 0.000001:
+		return -999.0
+	return 20.0 * (log(rms) / log(10.0))
+
+func _peak(samples: PackedFloat32Array) -> float:
+	var peak: float = 0.0
+	for v: float in samples:
+		peak = maxf(peak, absf(v))
+	return peak
+
+func _render(d: Node, frames: int) -> PackedFloat32Array:
+	var block: Variant = d.call("render_block", frames)
+	if block is PackedFloat32Array:
+		return block as PackedFloat32Array
+	if block is Array:
+		return PackedFloat32Array(block)
+	return PackedFloat32Array()
+
+func _check_engine_and_road() -> void:
+	var d: Node = _director()
+	if d == null or not d.has_method("set_speed"):
+		_assert(false, "AudioDirector exposes set_speed for the engine checks")
+		return
+	if d.has_method("set_seed"):
+		d.call("set_seed", 12345)
+
+	# Idle: engine must be audible but quiet.
+	d.call("set_speed", 0.0, true)
+	for _i: int in range(40):
+		d.call("render_block", 512)
+	var idle: PackedFloat32Array = _render(d, 4096)
+	var idle_db: float = _rms_db(idle)
+	_assert(idle_db >= -30.0 and idle_db <= -8.0, "idle output is audible and quiet (%.1f dBFS)" % idle_db)
+
+	# Full speed: louder than idle, and never above the peak ceiling.
+	d.call("set_speed", 14.0, true)
+	for _i: int in range(60):
+		d.call("render_block", 512)
+	var fast: PackedFloat32Array = _render(d, 4096)
+	var fast_db: float = _rms_db(fast)
+	_assert(fast_db > idle_db, "output rises with speed (%.1f dBFS idle, %.1f dBFS at 14 m/s)" % [idle_db, fast_db])
+	_assert(fast_db <= -6.0, "full-speed output stays under -6 dBFS (%.1f dBFS)" % fast_db)
+	_assert(_peak(fast) <= 0.71, "full-speed peak stays under -3 dBFS (peak %.3f)" % _peak(fast))
+
+	# Back to a stop: the fade-out must end near silence, with no click.
+	d.call("set_speed", 0.0, true)
+	if d.has_method("fade_out"):
+		d.call("fade_out", 0.05)
+	var tail: PackedFloat32Array = PackedFloat32Array()
+	for _i: int in range(20):
+		tail = _render(d, 512)
+	var last_ms: PackedFloat32Array = tail.slice(maxi(0, tail.size() - 240), tail.size())
+	_assert(_peak(last_ms) < 0.01, "output fades to near silence (last 5 ms peak %.4f)" % _peak(last_ms))
+
+	# Every block stays finite.
+	var finite: bool = true
+	for _i: int in range(30):
+		var b: PackedFloat32Array = _render(d, 512)
+		for v: float in b:
+			if is_nan(v) or is_inf(v):
+				finite = false
+				break
+	_assert(finite, "no NaN or Inf across repeated blocks")
 
 func _finish() -> void:
 	if _failures == 0:
