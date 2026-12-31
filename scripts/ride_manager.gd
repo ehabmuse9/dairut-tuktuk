@@ -59,7 +59,7 @@ var _last_reported_shift_second: int = -1
 var _dropoff_stop_frames: int = 0
 var _has_dropoff_sample: bool = false
 var _last_dropoff_pos: Vector3 = Vector3.ZERO
-var _defer_shift_end_for_offer_ride: bool = false
+var _shift_expired_with_active_ride: bool = false
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _rng_seeded: bool = false
 
@@ -87,7 +87,7 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if trip_phase == Phase.SHIFT_RESULT or trip_phase == Phase.RIDE_RESULT:
+	if trip_phase == Phase.SHIFT_RESULT:
 		return
 
 	if _post_modal_unlock_timer > 0.0:
@@ -100,9 +100,17 @@ func _physics_process(delta: float) -> void:
 			_last_reported_shift_second = whole_seconds
 			shift_time_updated.emit(shift_remaining)
 
-	if shift_remaining <= 0.0 and trip_phase != Phase.OFFER_OPEN and not _defer_shift_end_for_offer_ride:
-		_end_shift()
-		return
+	if shift_remaining <= 0.0:
+		if _last_reported_shift_second != 0:
+			_last_reported_shift_second = 0
+			shift_time_updated.emit(0.0)
+		if trip_phase == Phase.RIDE_ACTIVE:
+			_shift_expired_with_active_ride = true
+		elif trip_phase == Phase.RIDE_RESULT and _shift_expired_with_active_ride:
+			pass
+		else:
+			_end_shift()
+			return
 
 	if not _nodes_ready:
 		return
@@ -169,12 +177,18 @@ func set_rng_seed(seed_value: int) -> void:
 func request_accept_ride() -> void:
 	if trip_phase != Phase.OFFER_OPEN:
 		return
+	if shift_remaining <= 0.0:
+		_end_shift()
+		return
 	offer_message = ""
 	_accept_with_fare(base_fare)
 
 
 func request_haggle() -> void:
 	if trip_phase != Phase.OFFER_OPEN or haggle_attempted:
+		return
+	if shift_remaining <= 0.0:
+		_end_shift()
 		return
 
 	haggle_attempted = true
@@ -220,7 +234,7 @@ func request_next_ride() -> void:
 	passenger_available = true
 	retry_armed = true
 	dropoff_active = false
-	_defer_shift_end_for_offer_ride = false
+	_shift_expired_with_active_ride = false
 	_reset_dropoff_stop_tracking()
 	_last_reported_distance = -1.0
 	_post_modal_unlock_timer = 0.0
@@ -247,7 +261,7 @@ func request_restart_shift() -> void:
 	passenger_available = true
 	retry_armed = true
 	dropoff_active = false
-	_defer_shift_end_for_offer_ride = false
+	_shift_expired_with_active_ride = false
 	_reset_dropoff_stop_tracking()
 	_last_reported_distance = -1.0
 	_post_modal_unlock_timer = 0.0
@@ -258,8 +272,6 @@ func request_restart_shift() -> void:
 
 
 func _accept_with_fare(fare: int) -> void:
-	if shift_remaining <= 0.0:
-		_defer_shift_end_for_offer_ride = true
 	agreed_fare = fare
 	dropoff_active = true
 	fare_paid = false
@@ -299,7 +311,7 @@ func _end_shift() -> void:
 		dropoff_active = false
 		_reset_dropoff_stop_tracking()
 
-	_defer_shift_end_for_offer_ride = false
+	_shift_expired_with_active_ride = false
 	shift_remaining = 0.0
 	_post_modal_unlock_timer = 0.0
 	if _last_reported_shift_second != 0:
