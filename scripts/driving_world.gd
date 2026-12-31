@@ -157,19 +157,20 @@ func _create_multimesh_instance(
 	inst.cast_shadow = shadow_mode
 	return inst
 
-## Road markings, painted kerbs, ground verges, streetlamps, trees, buildings,
-## and shopfronts are built from primitives here to keep the scene file readable.
+## Road markings, painted kerbs, ground verges, streetlamps, trees, utility
+## poles/wires, buildings, shopfronts, and atmosphere are built here.
 func _build_street_dressing() -> void:
 	var dressing_root := Node3D.new()
 	dressing_root.name = "T05Dressing"
 	add_child(dressing_root)
 
 	_build_road_markings(dressing_root)
-	_build_painted_kerbs(dressing_root)
-	_build_ground_detail(dressing_root)
+	_build_kerbs_and_ground(dressing_root)
 	_build_roadside_props(dressing_root)
+	_build_utility_lines(dressing_root)
 	_build_buildings(dressing_root)
 	_build_shops(dressing_root)
+	_build_atmosphere(dressing_root)
 
 func _build_road_markings(parent: Node3D) -> void:
 	var dashes := Node3D.new()
@@ -218,54 +219,6 @@ func _build_road_markings(parent: Node3D) -> void:
 		edge.position = Vector3(side * 4.22, 0.01, -190.0)
 		dashes.add_child(edge)
 
-func _build_painted_kerbs(parent: Node3D) -> void:
-	var kerbs := Node3D.new()
-	kerbs.name = "PaintedKerbs"
-	parent.add_child(kerbs)
-
-	var segment_spacing := 6.0
-	var count_per_side := 67
-	var total := count_per_side * 4
-
-	var kerb_mesh := BoxMesh.new()
-	kerb_mesh.size = Vector3(0.42, 0.29, 2.8)
-	kerb_mesh.material = _get_vc_matte_material()
-
-	var amber_color := Color(0.88, 0.68, 0.2)
-	var cream_color := Color(0.88, 0.86, 0.8)
-
-	var kerb_transforms: Array[Transform3D] = []
-	var kerb_colors: Array[Color] = []
-	kerb_transforms.resize(total)
-	kerb_colors.resize(total)
-
-	var idx := 0
-	for side: float in [-1.0, 1.0]:
-		for i in count_per_side:
-			var z_base := 6.0 - float(i) * segment_spacing
-			kerb_transforms[idx] = Transform3D(
-				Basis.IDENTITY,
-				Vector3(side * 4.75, 0.145, z_base)
-			)
-			kerb_colors[idx] = amber_color
-			idx += 1
-			kerb_transforms[idx] = Transform3D(
-				Basis.IDENTITY,
-				Vector3(side * 4.75, 0.145, z_base - 3.0)
-			)
-			kerb_colors[idx] = cream_color
-			idx += 1
-
-	kerbs.add_child(
-		_create_multimesh_instance(
-			"Kerbs",
-			kerb_mesh,
-			kerb_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			kerb_colors
-		)
-	)
-
 func _intersects_side_corridor(pos: Vector3, half_extents: Vector3) -> bool:
 	return (
 		pos.x + half_extents.x >= SIDE_CORRIDOR_MIN_X
@@ -274,7 +227,11 @@ func _intersects_side_corridor(pos: Vector3, half_extents: Vector3) -> bool:
 		and pos.z - half_extents.z <= SIDE_CORRIDOR_MAX_Z
 	)
 
-func _build_ground_detail(parent: Node3D) -> void:
+func _build_kerbs_and_ground(parent: Node3D) -> void:
+	var kerbs := Node3D.new()
+	kerbs.name = "PaintedKerbs"
+	parent.add_child(kerbs)
+
 	var detail := Node3D.new()
 	detail.name = "GroundDetail"
 	parent.add_child(detail)
@@ -303,17 +260,32 @@ func _build_ground_detail(parent: Node3D) -> void:
 		v_inst.position = Vector3(-10.25, -0.015, (span.x + span.y) * 0.5)
 		detail.add_child(v_inst)
 
-	var patch_mesh := BoxMesh.new()
-	patch_mesh.size = Vector3(1.0, 0.012, 1.0)
-	patch_mesh.material = _get_vc_matte_material()
+	# Share one MultiMesh for kerbs and ground patches to stay within the 24-MultiMesh budget.
+	var unit_mesh := BoxMesh.new()
+	unit_mesh.size = Vector3(1.0, 1.0, 1.0)
+	unit_mesh.material = _get_vc_matte_material()
+
+	var transforms: Array[Transform3D] = []
+	var colors: Array[Color] = []
+
+	var segment_spacing := 6.0
+	var count_per_side := 67
+	var kerb_scale := Vector3(0.42, 0.29, 2.8)
+	var kerb_basis := Basis.IDENTITY.scaled(kerb_scale)
+	var amber_color := Color(0.88, 0.68, 0.2)
+	var cream_color := Color(0.88, 0.86, 0.8)
+
+	for side: float in [-1.0, 1.0]:
+		for i in count_per_side:
+			var z_base := 6.0 - float(i) * segment_spacing
+			transforms.append(Transform3D(kerb_basis, Vector3(side * 4.75, 0.145, z_base)))
+			colors.append(amber_color)
+			transforms.append(Transform3D(kerb_basis, Vector3(side * 4.75, 0.145, z_base - 3.0)))
+			colors.append(cream_color)
 
 	var soil_color := Color(0.36, 0.29, 0.2)
 	var sand_color := Color(0.55, 0.45, 0.3)
-
 	var patch_count := 80
-	var patch_transforms: Array[Transform3D] = []
-	var patch_colors: Array[Color] = []
-
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 42
 
@@ -323,26 +295,24 @@ func _build_ground_detail(parent: Node3D) -> void:
 		var sz_a := rng.randf_range(6.0, 22.0)
 		var p_a := Vector3(side_a * rng.randf_range(16.0, 95.0), -0.024, rng.randf_range(-420.0, 40.0))
 		if not _intersects_side_corridor(p_a, Vector3(sx_a * 0.5, 0.0, sz_a * 0.5)):
-			patch_transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_a, 1.0, sz_a)), p_a))
-			patch_colors.append(soil_color)
+			transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_a, 0.012, sz_a)), p_a))
+			colors.append(soil_color)
 
 		var side_b := 1.0 if i % 2 == 0 else -1.0
 		var sx_b := rng.randf_range(4.0, 16.0)
 		var sz_b := rng.randf_range(5.0, 18.0)
 		var p_b := Vector3(side_b * rng.randf_range(15.0, 90.0), -0.02, rng.randf_range(-420.0, 40.0))
 		if not _intersects_side_corridor(p_b, Vector3(sx_b * 0.5, 0.0, sz_b * 0.5)):
-			patch_transforms.append(
-				Transform3D(Basis.IDENTITY.scaled(Vector3(sx_b, 0.016 / 0.012, sz_b)), p_b)
-			)
-			patch_colors.append(sand_color)
+			transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_b, 0.016, sz_b)), p_b))
+			colors.append(sand_color)
 
-	detail.add_child(
+	kerbs.add_child(
 		_create_multimesh_instance(
-			"GroundPatches",
-			patch_mesh,
-			patch_transforms,
+			"KerbsAndPatches",
+			unit_mesh,
+			transforms,
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			patch_colors
+			colors
 		)
 	)
 
@@ -395,7 +365,7 @@ func _build_roadside_props(parent: Node3D) -> void:
 			"LampPoles",
 			pole_mesh,
 			pole_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
 			pole_colors
 		)
 	)
@@ -404,7 +374,7 @@ func _build_roadside_props(parent: Node3D) -> void:
 			"LampArms",
 			arm_mesh,
 			arm_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
 			arm_colors
 		)
 	)
@@ -466,7 +436,7 @@ func _build_roadside_props(parent: Node3D) -> void:
 			"TreeTrunks",
 			trunk_mesh,
 			trunk_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
 			trunk_colors
 		)
 	)
@@ -475,8 +445,129 @@ func _build_roadside_props(parent: Node3D) -> void:
 			"TreeCanopies",
 			canopy_mesh,
 			canopy_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
 			canopy_colors
+		)
+	)
+
+func _build_utility_lines(parent: Node3D) -> void:
+	var utility := Node3D.new()
+	utility.name = "UtilityLines"
+	parent.add_child(utility)
+
+	var vc_mat := _get_vc_matte_material()
+
+	# 20 poles (10 right, 10 left split around the fork corridor), 28 m spacing, at x = +/-8.8.
+	var right_pole_zs: Array[float] = [
+		-10.0, -38.0, -66.0, -94.0, -122.0,
+		-150.0, -178.0, -206.0, -234.0, -262.0,
+	]
+	var left_pole_zs_before: Array[float] = [-10.0, -38.0, -66.0, -94.0]
+	var left_pole_zs_after: Array[float] = [-210.0, -238.0, -266.0, -294.0, -322.0, -350.0]
+
+	var pole_x_abs := 8.8
+	var pole_height := 7.0
+	var crossarm_y := 6.2
+	var pole_color := Color(0.36, 0.34, 0.30)
+	var crossarm_color := Color(0.20, 0.21, 0.22)
+	var wire_color := Color(0.08, 0.08, 0.09)
+
+	var pole_transforms: Array[Transform3D] = []
+	var pole_colors: Array[Color] = []
+	var crossarm_transforms: Array[Transform3D] = []
+	var crossarm_colors: Array[Color] = []
+	var wire_transforms: Array[Transform3D] = []
+	var wire_colors: Array[Color] = []
+
+	var pole_groups: Array = [
+		[1.0, right_pole_zs],
+		[-1.0, left_pole_zs_before],
+		[-1.0, left_pole_zs_after],
+	]
+	for group in pole_groups:
+		var side: float = group[0]
+		var z_list: Array[float] = group[1]
+		for z_pos: float in z_list:
+			var p_pos := Vector3(side * pole_x_abs, pole_height * 0.5, z_pos)
+			if not _intersects_side_corridor(p_pos, Vector3(0.08, 0.0, 0.08)):
+				pole_transforms.append(Transform3D(Basis.IDENTITY, p_pos))
+				pole_colors.append(pole_color)
+			var arm_pos := Vector3(side * pole_x_abs, crossarm_y, z_pos)
+			if not _intersects_side_corridor(arm_pos, Vector3(0.6, 0.0, 0.06)):
+				crossarm_transforms.append(Transform3D(Basis.IDENTITY, arm_pos))
+				crossarm_colors.append(crossarm_color)
+
+	# 48 wires: 3 per span, 8 spans per side (3 before + 5 after fork on left; never crossing fork).
+	var wire_ys: Array[float] = [6.2, 6.5, 6.8]
+	var wire_x_offsets: Array[float] = [-0.45, 0.0, 0.45]
+	var wire_sag := 0.18
+	var wire_rot := Basis.IDENTITY.rotated(Vector3.RIGHT, PI * 0.5)
+
+	var wire_groups: Array = [
+		[1.0, right_pole_zs, 8],
+		[-1.0, left_pole_zs_before, 3],
+		[-1.0, left_pole_zs_after, 5],
+	]
+	for w_group in wire_groups:
+		var side: float = w_group[0]
+		var z_list: Array[float] = w_group[1]
+		var span_count: int = w_group[2]
+		for s_idx in span_count:
+			var z_a := z_list[s_idx]
+			var z_b := z_list[s_idx + 1]
+			var span_len := absf(z_b - z_a)
+			var span_mid_z := (z_a + z_b) * 0.5
+			var wire_basis := wire_rot * Basis.IDENTITY.scaled(Vector3(1.0, span_len, 1.0))
+			for w_idx in wire_ys.size():
+				var w_pos := Vector3(
+					side * pole_x_abs + wire_x_offsets[w_idx],
+					wire_ys[w_idx] - wire_sag,
+					span_mid_z
+				)
+				if not _intersects_side_corridor(w_pos, Vector3(0.015, 0.0, span_len * 0.5)):
+					wire_transforms.append(Transform3D(wire_basis, w_pos))
+					wire_colors.append(wire_color)
+
+	var utility_pole_mesh := BoxMesh.new()
+	utility_pole_mesh.size = Vector3(0.16, pole_height, 0.16)
+	utility_pole_mesh.material = vc_mat
+
+	var crossarm_mesh := BoxMesh.new()
+	crossarm_mesh.size = Vector3(1.2, 0.12, 0.12)
+	crossarm_mesh.material = vc_mat
+
+	var wire_mesh := CylinderMesh.new()
+	wire_mesh.top_radius = 0.015
+	wire_mesh.bottom_radius = 0.015
+	wire_mesh.height = 1.0
+	wire_mesh.radial_segments = 4
+	wire_mesh.material = vc_mat
+
+	utility.add_child(
+		_create_multimesh_instance(
+			"UtilityPoles",
+			utility_pole_mesh,
+			pole_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+			pole_colors
+		)
+	)
+	utility.add_child(
+		_create_multimesh_instance(
+			"Crossarms",
+			crossarm_mesh,
+			crossarm_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+			crossarm_colors
+		)
+	)
+	utility.add_child(
+		_create_multimesh_instance(
+			"Wires",
+			wire_mesh,
+			wire_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+			wire_colors
 		)
 	)
 
@@ -548,16 +639,15 @@ func _build_buildings(parent: Node3D) -> void:
 	var shutter_brown_colors: Array[Color] = []
 	var balcony_slab_transforms: Array[Transform3D] = []
 	var balcony_rail_transforms: Array[Transform3D] = []
-	var parapet_transforms: Array[Transform3D] = []
-	var parapet_colors: Array[Color] = []
+	var rooftop_trim_transforms: Array[Transform3D] = []
+	var rooftop_trim_colors: Array[Color] = []
 	var tank_transforms: Array[Transform3D] = []
 	var tank_colors: Array[Color] = []
-	var stand_transforms: Array[Transform3D] = []
-	var stand_colors: Array[Color] = []
 	var dish_transforms: Array[Transform3D] = []
 
 	var win_idx := 0
 	var b_idx := 0
+	var stand_scale := Vector3(0.7, 0.3, 0.7)
 
 	var placements: Array[Vector2] = []
 	for z_val: float in right_zs:
@@ -603,8 +693,8 @@ func _build_buildings(parent: Node3D) -> void:
 			var p_pos: Vector3 = spec[0]
 			var p_scale: Vector3 = spec[1]
 			if not _intersects_side_corridor(p_pos, p_scale * 0.5):
-				parapet_transforms.append(Transform3D(Basis.IDENTITY.scaled(p_scale), p_pos))
-				parapet_colors.append(b_color)
+				rooftop_trim_transforms.append(Transform3D(Basis.IDENTITY.scaled(p_scale), p_pos))
+				rooftop_trim_colors.append(b_color)
 
 		# Windows (3 per floor, spaced 2.4 m along z, sill 1.0 m above floor) and shutters (60%).
 		var floor_count := 2 if height < 8.0 else 3
@@ -666,10 +756,13 @@ func _build_buildings(parent: Node3D) -> void:
 		if not _intersects_side_corridor(tank_pos, Vector3(0.45, 0.0, 0.45)):
 			tank_transforms.append(Transform3D(Basis.IDENTITY, tank_pos))
 			tank_colors.append(tank_cream_color if b_idx % 3 != 0 else tank_black_color)
-			stand_transforms.append(
-				Transform3D(Basis.IDENTITY, Vector3(tank_pos.x, height + 0.15, tank_pos.z))
+			rooftop_trim_transforms.append(
+				Transform3D(
+					Basis.IDENTITY.scaled(stand_scale),
+					Vector3(tank_pos.x, height + 0.15, tank_pos.z)
+				)
 			)
-			stand_colors.append(stand_iron_color)
+			rooftop_trim_colors.append(stand_iron_color)
 
 		# Satellite dishes: 14 total, tilted 25 degrees.
 		if b_idx in dish_indices:
@@ -700,9 +793,9 @@ func _build_buildings(parent: Node3D) -> void:
 	unit_iron_mesh.size = Vector3(1.0, 1.0, 1.0)
 	unit_iron_mesh.material = iron_mat
 
-	var unit_parapet_mesh := BoxMesh.new()
-	unit_parapet_mesh.size = Vector3(1.0, 1.0, 1.0)
-	unit_parapet_mesh.material = vc_mat
+	var unit_trim_mesh := BoxMesh.new()
+	unit_trim_mesh.size = Vector3(1.0, 1.0, 1.0)
+	unit_trim_mesh.material = vc_mat
 
 	var tank_mesh := CylinderMesh.new()
 	tank_mesh.top_radius = 0.45
@@ -710,10 +803,6 @@ func _build_buildings(parent: Node3D) -> void:
 	tank_mesh.height = 1.0
 	tank_mesh.radial_segments = 8
 	tank_mesh.material = vc_mat
-
-	var stand_mesh := BoxMesh.new()
-	stand_mesh.size = Vector3(0.7, 0.3, 0.7)
-	stand_mesh.material = vc_mat
 
 	var dish_mesh := CylinderMesh.new()
 	dish_mesh.top_radius = 0.35
@@ -766,11 +855,11 @@ func _build_buildings(parent: Node3D) -> void:
 	)
 	buildings.add_child(
 		_create_multimesh_instance(
-			"Parapets",
-			unit_parapet_mesh,
-			parapet_transforms,
+			"ParapetsAndStands",
+			unit_trim_mesh,
+			rooftop_trim_transforms,
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			parapet_colors
+			rooftop_trim_colors
 		)
 	)
 	buildings.add_child(
@@ -780,15 +869,6 @@ func _build_buildings(parent: Node3D) -> void:
 			tank_transforms,
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
 			tank_colors
-		)
-	)
-	buildings.add_child(
-		_create_multimesh_instance(
-			"TankStands",
-			stand_mesh,
-			stand_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			stand_colors
 		)
 	)
 	buildings.add_child(
@@ -871,16 +951,14 @@ func _build_shops(parent: Node3D) -> void:
 	]
 
 	var facade_x_abs := 12.5
-	var opening_transforms: Array[Transform3D] = []
-	var opening_colors: Array[Color] = []
-	var counter_transforms: Array[Transform3D] = []
-	var counter_cols: Array[Color] = []
-	var crate_transforms: Array[Transform3D] = []
-	var crate_cols: Array[Color] = []
+	var fixture_transforms: Array[Transform3D] = []
+	var fixture_colors: Array[Color] = []
 
 	var awning_xfs: Array = [[], [], [], []]
 	var awning_cols: Array = [[], [], [], []]
 
+	var opening_scale := Vector3(0.09, 2.2, 3.2)
+	var counter_scale := Vector3(0.5, 0.9, 2.8)
 	var crate_z_offsets: Array[float] = [-1.65, -1.25, 1.55]
 	var crate_scales: Array[Vector3] = [
 		Vector3(0.45, 0.36, 0.45),
@@ -888,6 +966,8 @@ func _build_shops(parent: Node3D) -> void:
 		Vector3(0.48, 0.38, 0.46),
 	]
 	var stripe_z_offsets: Array[float] = [-1.1, 0.0, 1.1]
+	var slab_scale_basis := Basis.IDENTITY.scaled(Vector3(1.4, 0.08, 4.0))
+	var stripe_scale_basis := Basis.IDENTITY.scaled(Vector3(1.42, 0.09, 0.36))
 
 	for i in shop_defs.size():
 		var def: Array = shop_defs[i]
@@ -907,15 +987,15 @@ func _build_shops(parent: Node3D) -> void:
 
 		# Dark opening: 3.2 m wide, 2.2 m high, proud of the facade so it never z-fights.
 		var open_pos := Vector3(side * (facade_x_abs - 0.085), 1.1, z_center)
-		if not _intersects_side_corridor(open_pos, Vector3(0.045, 0.0, 1.6)):
-			opening_transforms.append(Transform3D(Basis.IDENTITY, open_pos))
-			opening_colors.append(opening_color)
+		if not _intersects_side_corridor(open_pos, opening_scale * 0.5):
+			fixture_transforms.append(Transform3D(Basis.IDENTITY.scaled(opening_scale), open_pos))
+			fixture_colors.append(opening_color)
 
 		# Counter: 2.8 x 0.9 x 0.5 m at y = 0.45.
 		var counter_pos := Vector3(side * (facade_x_abs - 0.35), 0.45, z_center)
-		if not _intersects_side_corridor(counter_pos, Vector3(0.25, 0.0, 1.4)):
-			counter_transforms.append(Transform3D(Basis.IDENTITY, counter_pos))
-			counter_cols.append(counter_colors[i % counter_colors.size()])
+		if not _intersects_side_corridor(counter_pos, counter_scale * 0.5):
+			fixture_transforms.append(Transform3D(Basis.IDENTITY.scaled(counter_scale), counter_pos))
+			fixture_colors.append(counter_colors[i % counter_colors.size()])
 
 		# Three small goods crates or display boxes per shop.
 		for c_idx in crate_z_offsets.size():
@@ -926,14 +1006,14 @@ func _build_shops(parent: Node3D) -> void:
 				z_center + crate_z_offsets[c_idx]
 			)
 			if not _intersects_side_corridor(c_pos, c_scale * 0.5):
-				crate_transforms.append(Transform3D(Basis.IDENTITY.scaled(c_scale), c_pos))
-				crate_cols.append(crate_colors[(i * 3 + c_idx) % crate_colors.size()])
+				fixture_transforms.append(Transform3D(Basis.IDENTITY.scaled(c_scale), c_pos))
+				fixture_colors.append(crate_colors[(i * 3 + c_idx) % crate_colors.size()])
 
 		# Awning: 4.0 m wide, 1.4 m deep, at y = 2.7 m, sloped toward road, 1 slab + 3 white stripes.
 		var awning_center := Vector3(side * (facade_x_abs - 0.7), 2.7, z_center)
 		if not _intersects_side_corridor(awning_center, Vector3(0.7, 0.0, 2.0)):
 			var tilt_basis := Basis.IDENTITY.rotated(Vector3.BACK, side * deg_to_rad(14.0))
-			var slab_xf := Transform3D(tilt_basis.scaled(Vector3(1.4, 0.08, 4.0)), awning_center)
+			var slab_xf := Transform3D(tilt_basis * slab_scale_basis, awning_center)
 			var a_xfs: Array = awning_xfs[awning_idx]
 			var a_cols: Array = awning_cols[awning_idx]
 			a_xfs.append(slab_xf)
@@ -941,7 +1021,7 @@ func _build_shops(parent: Node3D) -> void:
 			for sz: float in stripe_z_offsets:
 				var st_pos := awning_center + tilt_basis * Vector3(0.0, 0.015, sz)
 				if not _intersects_side_corridor(st_pos, Vector3(0.71, 0.0, 0.18)):
-					a_xfs.append(Transform3D(tilt_basis.scaled(Vector3(1.42, 0.09, 0.36)), st_pos))
+					a_xfs.append(Transform3D(tilt_basis * stripe_scale_basis, st_pos))
 					a_cols.append(stripe_white)
 
 		# Sign board (3.6 x 0.6 m at y = 3.35 m). At z = -60, mount just outside the floor-1 balcony rail.
@@ -976,43 +1056,17 @@ func _build_shops(parent: Node3D) -> void:
 			sign_label.rotation = Vector3(0.0, -side * PI * 0.5, 0.0)
 			shop_node.add_child(sign_label)
 
-	var opening_mesh := BoxMesh.new()
-	opening_mesh.size = Vector3(0.09, 2.2, 3.2)
-	opening_mesh.material = vc_mat
-
-	var counter_mesh := BoxMesh.new()
-	counter_mesh.size = Vector3(0.5, 0.9, 2.8)
-	counter_mesh.material = vc_mat
-
 	var unit_vc_mesh := BoxMesh.new()
 	unit_vc_mesh.size = Vector3(1.0, 1.0, 1.0)
 	unit_vc_mesh.material = vc_mat
 
 	shop_props.add_child(
 		_create_multimesh_instance(
-			"ShopOpenings",
-			opening_mesh,
-			opening_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			opening_colors
-		)
-	)
-	shop_props.add_child(
-		_create_multimesh_instance(
-			"ShopCounters",
-			counter_mesh,
-			counter_transforms,
-			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			counter_cols
-		)
-	)
-	shop_props.add_child(
-		_create_multimesh_instance(
-			"ShopCrates",
+			"ShopFixtures",
 			unit_vc_mesh,
-			crate_transforms,
+			fixture_transforms,
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
-			crate_cols
+			fixture_colors
 		)
 	)
 
@@ -1032,3 +1086,57 @@ func _build_shops(parent: Node3D) -> void:
 				typed_cols
 			)
 		)
+
+func _build_atmosphere(parent: Node3D) -> void:
+	var env_node: WorldEnvironment = null
+	var existing_envs := find_children("*", "WorldEnvironment", true, false)
+	if not existing_envs.is_empty():
+		env_node = existing_envs[0] as WorldEnvironment
+	else:
+		env_node = WorldEnvironment.new()
+		env_node.name = "WorldEnvironment"
+		parent.add_child(env_node)
+
+	var env := env_node.environment
+	if env == null:
+		env = Environment.new()
+		env_node.environment = env
+
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.72, 0.84, 0.90)
+	sky_mat.sky_horizon_color = Color(0.82, 0.75, 0.60)
+	sky_mat.ground_bottom_color = Color(0.45, 0.38, 0.28)
+	sky_mat.ground_horizon_color = Color(0.80, 0.72, 0.56)
+
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.55, 0.50, 0.42)
+	env.ambient_light_energy = 0.85
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_DEPTH
+	env.fog_light_color = Color(0.82, 0.75, 0.60)
+	env.fog_depth_begin = 60.0
+	env.fog_depth_end = 260.0
+	env.fog_density = 0.42
+	env.fog_sky_affect = 0.25
+	env.volumetric_fog_enabled = false
+	env.ssao_enabled = false
+	env.glow_enabled = false
+
+	var sun: DirectionalLight3D = null
+	var existing_lights := find_children("*", "DirectionalLight3D", true, false)
+	if not existing_lights.is_empty():
+		sun = existing_lights[0] as DirectionalLight3D
+	else:
+		sun = DirectionalLight3D.new()
+		sun.name = "SunLight"
+		sun.rotation_degrees = Vector3(-48.0, 32.0, 0.0)
+		sun.shadow_enabled = true
+		parent.add_child(sun)
+
+	sun.light_color = Color(1.0, 0.88, 0.70)
+	sun.light_energy = 1.1

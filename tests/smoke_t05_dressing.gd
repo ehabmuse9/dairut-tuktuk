@@ -40,6 +40,7 @@ func _run() -> void:
 	_test_world_still_intact()
 	_test_part2_counts()
 	_test_part3_shops()
+	_test_part4_street_furniture()
 	_finish()
 
 func _find_by_name(root: Node, wanted: String) -> Node:
@@ -169,6 +170,14 @@ func _test_part3_shops() -> void:
 			font_ok = false
 	_assert(all_named, "every shop sign has text")
 	_assert(font_ok, "every shop sign uses a font resource (the shipped Arabic-capable one)")
+
+func _test_part4_street_furniture() -> void:
+	var poles: int = _multimesh_count("UtilityPoles")
+	_assert(poles >= 14 and poles <= 24, "utility poles 14-24 (got %d)" % poles)
+	var wires: int = _multimesh_count("Wires")
+	_assert(wires >= 30 and wires <= 60, "wires 30-60 (got %d)" % wires)
+	var trunks: int = _multimesh_count("TreeTrunks")
+	_assert(trunks >= 10 and trunks <= 32, "tree trunks 10-32 (got %d)" % trunks)
 
 func _assert(condition: bool, label: String) -> void:
 	if condition:
