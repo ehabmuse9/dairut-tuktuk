@@ -1,8 +1,8 @@
 extends Node
-## AudioDirector autoload (Part 3: engine, road+wind, impact, rival pass, ambient street, UI cues).
+## AudioDirector autoload (Part 4: engine, road+wind, impact, rival pass, ambient street, UI cues & ride state wiring).
 ## Builds the 6-bus layout and Master AudioEffectHardLimiter in code,
 ## prebuilds 4 stereo impact WAVs and 8 mono UI/fare WAVs at startup,
-## connects read-only to TuktukDriver, rival impact_occurred signals, and optional ride signals,
+## connects read-only to TuktukDriver, rival impact_occurred signals, and ride manager signals,
 ## drives up to 4 continuous AudioStreamGenerator players with zero per-block allocations,
 ## and renders the exact same DSP synchronously through render_block() for headless testing.
 
@@ -47,6 +47,15 @@ const FADE_OUT_DEFAULT_SEC: float = 0.05
 const POLL_INTERVAL_SEC: float = 0.05
 const RESCAN_INTERVAL_SEC: float = 0.50
 const ONE_SHOT_POOL_SIZE: int = 8
+const RIDE_CUE_FADE_OUT_SEC: float = 0.12
+const RIDE_CUE_FADE_MIN_DB: float = -60.0
+
+# Mirror of RideManager.Phase enum (scripts/ride_manager.gd is frozen; never reference methods on it).
+const RIDE_PHASE_WAITING_FOR_PICKUP: int = 0
+const RIDE_PHASE_OFFER_OPEN: int = 1
+const RIDE_PHASE_PICKUP_LOCKOUT: int = 2
+const RIDE_PHASE_RIDE_ACTIVE: int = 3
+const RIDE_PHASE_RIDE_RESULT: int = 4
 
 # Vehicle & engine tuning constants.
 const MAX_SPEED_MPS: float = 14.0
@@ -209,6 +218,9 @@ var initialized: bool = false
 ## Number of times the rival_passed event has fired.
 var rival_pass_count: int = 0
 
+## Read-only record of UI cue firings keyed by cue StringName (for headless tests).
+var cue_fire_counts: Dictionary = {}
+
 var _suspended: bool = false
 var _resume_fading_in: bool = false
 var _resume_fade_elapsed: float = 0.0
@@ -217,6 +229,12 @@ var _rescan_accum: float = 0.0
 var _deferred_frames_remaining: int = 2
 var _generators_primed: bool = false
 var _underrun_count: int = 0
+
+# Ride state tracking (read-only signal mirror).
+var _last_ride_phase: int = -1
+var _ride_is_modal: bool = false
+var _pending_result_cue: bool = false
+var _result_cue_played_this_phase: bool = false
 
 # Precomputed linear bus gains (updated only when building bus layout).
 var _gain_master: float = 1.0
@@ -266,6 +284,11 @@ var _ambient_playback: AudioStreamGeneratorPlayback = null
 var _rival_playback: AudioStreamGeneratorPlayback = null
 var _one_shot_pool: Array[AudioStreamPlayer] = []
 var _one_shot_index: int = 0
+var _one_shot_is_ui: PackedByteArray = PackedByteArray()
+var _one_shot_fading: PackedByteArray = PackedByteArray()
+var _one_shot_base_db: PackedFloat32Array = PackedFloat32Array()
+var _one_shot_fade_elapsed: PackedFloat32Array = PackedFloat32Array()
+var _any_ui_cue_fading: bool = false
 
 # Prebuilt one-shot WAV libraries.
 var _impact_streams: Array[AudioStreamWAV] = []
@@ -531,11 +554,27 @@ func _ready() -> void:
 	_init_dsp_state()
 	_build_bus_layout()
 	_prebuild_one_shots()
+	reset_cue_counts()
 	if not is_audio_silent():
 		_setup_generators()
 		_setup_one_shot_pool()
 	initialized = true
 	call_deferred("_startup_deferred_tick")
+
+
+func _exit_tree() -> void:
+	stop_all_ride_cues()
+	var count: int = mini(_one_shot_pool.size(), _one_shot_is_ui.size())
+	for i: int in count:
+		if _one_shot_is_ui[i] == 0:
+			continue
+		var player: AudioStreamPlayer = _one_shot_pool[i]
+		if player != null and is_instance_valid(player):
+			player.stop()
+			player.volume_db = _one_shot_base_db[i]
+		_one_shot_fading[i] = 0
+		_one_shot_fade_elapsed[i] = 0.0
+	_any_ui_cue_fading = false
 
 
 func _notification(what: int) -> void:
@@ -555,6 +594,13 @@ func _notification(what: int) -> void:
 func _process(delta: float) -> void:
 	if _suspended:
 		return
+
+	if _any_ui_cue_fading:
+		_step_ui_cue_fades(delta)
+
+	if _pending_result_cue:
+		_pending_result_cue = false
+		play_ui_cue(UI_RESULT)
 
 	if _resume_fading_in:
 		_resume_fade_elapsed += delta
@@ -710,6 +756,33 @@ func get_impact_variations() -> Array[AudioStreamWAV]:
 ## Returns the prebuilt UI/fare AudioStreamWAV for `cue_name`, or null if missing.
 func get_ui_stream(cue_name: StringName) -> AudioStreamWAV:
 	return _ui_streams.get(cue_name, null) as AudioStreamWAV
+
+
+## Resets cue_fire_counts to zero for all registered UI cues (for headless tests).
+func reset_cue_counts() -> void:
+	cue_fire_counts.clear()
+	for cue_name: StringName in UI_CUE_NAMES:
+		cue_fire_counts[cue_name] = 0
+
+
+## Stops every active or pending ride UI cue with a short fade (<= 200 ms).
+func stop_all_ride_cues() -> void:
+	_pending_result_cue = false
+	var count: int = mini(_one_shot_pool.size(), _one_shot_is_ui.size())
+	for i: int in count:
+		if _one_shot_is_ui[i] == 0:
+			continue
+		var player: AudioStreamPlayer = _one_shot_pool[i]
+		if player == null or not is_instance_valid(player):
+			_one_shot_is_ui[i] = 0
+			_one_shot_fading[i] = 0
+			continue
+		if player.playing:
+			_one_shot_fading[i] = 1
+			_one_shot_fade_elapsed[i] = 0.0
+			_any_ui_cue_fading = true
+		else:
+			_one_shot_fading[i] = 0
 
 
 ## Returns the number of times rival_passed has fired since startup or last reset.
@@ -928,12 +1001,17 @@ func play_one_shot(stream: AudioStream = null, bus: StringName = BUS_SFX, volume
 		_setup_one_shot_pool()
 	if _one_shot_pool.is_empty():
 		return
-	var player: AudioStreamPlayer = _one_shot_pool[_one_shot_index]
-	_one_shot_index = (_one_shot_index + 1) % _one_shot_pool.size()
+	var idx: int = _one_shot_index
+	var player: AudioStreamPlayer = _one_shot_pool[idx]
+	_one_shot_index = (idx + 1) % _one_shot_pool.size()
 	player.stop()
 	player.stream = stream
 	player.bus = bus
 	player.volume_db = volume_db
+	_one_shot_is_ui[idx] = 1 if bus == BUS_UI else 0
+	_one_shot_fading[idx] = 0
+	_one_shot_base_db[idx] = volume_db
+	_one_shot_fade_elapsed[idx] = 0.0
 	player.play()
 
 
@@ -957,9 +1035,14 @@ func play_ui(stream: AudioStream = null, volume_db: float = 0.0) -> void:
 
 
 func play_ui_cue(cue_name: StringName, volume_db: float = 0.0) -> void:
+	if _suspended:
+		return
 	var stream: AudioStreamWAV = _ui_streams.get(cue_name, null) as AudioStreamWAV
-	if stream != null:
-		play_ui(stream, volume_db)
+	if stream == null:
+		return
+	var prev_count: int = int(cue_fire_counts.get(cue_name, 0))
+	cue_fire_counts[cue_name] = prev_count + 1
+	play_ui(stream, volume_db)
 
 
 # --- Signal handlers ---
@@ -968,6 +1051,31 @@ func _on_impact_occurred(strength: float, direction: Vector3) -> void:
 	var safe_s: float = strength if is_finite(strength) else 0.5
 	var safe_d: Vector3 = direction if (is_finite(direction.x) and is_finite(direction.y) and is_finite(direction.z)) else Vector3.ZERO
 	trigger_impact(safe_s, safe_d)
+
+
+func _on_ride_phase_changed(phase: int) -> void:
+	if phase == _last_ride_phase:
+		return
+	_last_ride_phase = phase
+	if phase != RIDE_PHASE_RIDE_RESULT:
+		_result_cue_played_this_phase = false
+		_pending_result_cue = false
+	match phase:
+		RIDE_PHASE_OFFER_OPEN:
+			play_ui_cue(UI_OFFER_OPEN)
+		RIDE_PHASE_RIDE_ACTIVE:
+			play_ui_cue(UI_ACCEPT)
+		RIDE_PHASE_RIDE_RESULT:
+			stop_all_ride_cues()
+			_result_cue_played_this_phase = true
+			play_ui_cue(UI_ARRIVAL)
+			_pending_result_cue = true
+		_:
+			pass
+
+
+func _on_ride_modal_state_changed(is_modal: bool = false) -> void:
+	_ride_is_modal = is_modal
 
 
 func _on_ride_pickup() -> void:
@@ -994,7 +1102,9 @@ func _on_ride_arrival() -> void:
 	play_ui_cue(UI_ARRIVAL)
 
 
-func _on_ride_result() -> void:
+func _on_ride_result(_fare_earned: int = 0) -> void:
+	if _last_ride_phase == RIDE_PHASE_RIDE_RESULT and _result_cue_played_this_phase:
+		return
 	play_ui_cue(UI_RESULT)
 
 
@@ -1565,6 +1675,31 @@ func _clear_generator_buffers() -> void:
 	_generators_primed = false
 
 
+func _step_ui_cue_fades(delta: float) -> void:
+	var still_fading: bool = false
+	var count: int = mini(_one_shot_pool.size(), _one_shot_fading.size())
+	for i: int in count:
+		if _one_shot_fading[i] == 0:
+			continue
+		var player: AudioStreamPlayer = _one_shot_pool[i]
+		if player == null or not is_instance_valid(player) or not player.playing:
+			_one_shot_fading[i] = 0
+			_one_shot_fade_elapsed[i] = 0.0
+			continue
+		var elapsed: float = _one_shot_fade_elapsed[i] + maxf(delta, 0.0)
+		_one_shot_fade_elapsed[i] = elapsed
+		var t: float = elapsed / RIDE_CUE_FADE_OUT_SEC
+		if t >= 1.0:
+			player.stop()
+			player.volume_db = _one_shot_base_db[i]
+			_one_shot_fading[i] = 0
+			_one_shot_fade_elapsed[i] = 0.0
+		else:
+			player.volume_db = lerpf(_one_shot_base_db[i], RIDE_CUE_FADE_MIN_DB, t)
+			still_fading = true
+	_any_ui_cue_fading = still_fading
+
+
 # --- Scene node discovery (read-only) ---
 
 func _discover_scene_nodes() -> void:
@@ -1592,7 +1727,7 @@ func _discover_scene_nodes() -> void:
 		_tuktuk_node = null
 		_speed_read_mode = 0
 
-	# 2. One-time walk for rival nodes (impact_occurred signal) and optional ride cues.
+	# 2. One-time walk for rival nodes (impact_occurred signal) and ride signals.
 	if tree.root != null:
 		_scan_signals_recursive(tree.root)
 
@@ -1633,29 +1768,35 @@ func _try_connect_ride_signals(node: Node) -> void:
 	if _connected_ride_ids.has(id):
 		return
 	var matched: bool = false
+	if node.has_signal(&"phase_changed") and not node.is_connected(&"phase_changed", _on_ride_phase_changed):
+		node.connect(&"phase_changed", _on_ride_phase_changed, CONNECT_DEFERRED)
+		matched = true
+	if node.has_signal(&"modal_state_changed") and not node.is_connected(&"modal_state_changed", _on_ride_modal_state_changed):
+		node.connect(&"modal_state_changed", _on_ride_modal_state_changed, CONNECT_DEFERRED)
+		matched = true
 	if node.has_signal(&"pickup_started") and not node.is_connected(&"pickup_started", _on_ride_pickup):
-		node.connect(&"pickup_started", _on_ride_pickup)
+		node.connect(&"pickup_started", _on_ride_pickup, CONNECT_DEFERRED)
 		matched = true
 	if node.has_signal(&"offer_opened") and not node.is_connected(&"offer_opened", _on_ride_offer_open):
-		node.connect(&"offer_opened", _on_ride_offer_open)
+		node.connect(&"offer_opened", _on_ride_offer_open, CONNECT_DEFERRED)
 		matched = true
 	if node.has_signal(&"offer_accepted") and not node.is_connected(&"offer_accepted", _on_ride_accept):
-		node.connect(&"offer_accepted", _on_ride_accept)
+		node.connect(&"offer_accepted", _on_ride_accept, CONNECT_DEFERRED)
 		matched = true
 	if node.has_signal(&"offer_declined") and not node.is_connected(&"offer_declined", _on_ride_decline):
-		node.connect(&"offer_declined", _on_ride_decline)
+		node.connect(&"offer_declined", _on_ride_decline, CONNECT_DEFERRED)
 		matched = true
 	if node.has_signal(&"route_locked") and not node.is_connected(&"route_locked", _on_ride_route_lock):
-		node.connect(&"route_locked", _on_ride_route_lock)
+		node.connect(&"route_locked", _on_ride_route_lock, CONNECT_DEFERRED)
 		matched = true
 	if node.has_signal(&"arrived") and not node.is_connected(&"arrived", _on_ride_arrival):
-		node.connect(&"arrived", _on_ride_arrival)
+		node.connect(&"arrived", _on_ride_arrival, CONNECT_DEFERRED)
 		matched = true
 	if node.has_signal(&"ride_completed") and not node.is_connected(&"ride_completed", _on_ride_result):
-		node.connect(&"ride_completed", _on_ride_result)
+		node.connect(&"ride_completed", _on_ride_result, CONNECT_DEFERRED)
 		matched = true
 	if node.has_signal(&"fare_paid") and not node.is_connected(&"fare_paid", _on_ride_fare):
-		node.connect(&"fare_paid", _on_ride_fare)
+		node.connect(&"fare_paid", _on_ride_fare, CONNECT_DEFERRED)
 		matched = true
 	if matched:
 		_connected_ride_ids[id] = true
@@ -2477,6 +2618,16 @@ func _allocate_buffers(frames: int) -> void:
 		_impact_work_mono.fill(0.0)
 		_impact_voice_l.fill(0.0)
 		_impact_voice_r.fill(0.0)
+
+	if _one_shot_is_ui.size() != ONE_SHOT_POOL_SIZE:
+		_one_shot_is_ui.resize(ONE_SHOT_POOL_SIZE)
+		_one_shot_is_ui.fill(0)
+		_one_shot_fading.resize(ONE_SHOT_POOL_SIZE)
+		_one_shot_fading.fill(0)
+		_one_shot_base_db.resize(ONE_SHOT_POOL_SIZE)
+		_one_shot_base_db.fill(0.0)
+		_one_shot_fade_elapsed.resize(ONE_SHOT_POOL_SIZE)
+		_one_shot_fade_elapsed.fill(0.0)
 
 
 func _init_dsp_state() -> void:

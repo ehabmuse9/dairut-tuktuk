@@ -17,6 +17,8 @@ func _ready() -> void:
 	_check_render_block()
 	_check_engine_and_road()
 	_check_impact_and_ambient()
+	_check_ride_cues()
+	await _check_cues_stop_after_result()
 	_finish()
 
 func _assert(condition: bool, label: String) -> void:
@@ -193,6 +195,70 @@ func _channels_db(channels: Array) -> float:
 	for block: Variant in channels:
 		worst = maxf(worst, _rms_db(block as PackedFloat32Array))
 	return worst
+
+func _check_ride_cues() -> void:
+	var d: Node = _director()
+	if d == null or not d.has_method("play_ui_cue"):
+		_assert(false, "AudioDirector exposes play_ui_cue")
+		return
+	var names: Array[StringName] = [&"pickup", &"offer_open", &"accept", &"decline", &"route_lock", &"arrival", &"result", &"fare"]
+	var silent: Array[String] = []
+	var clipped: Array[String] = []
+	var clicky: Array[String] = []
+	for cue: StringName in names:
+		var stream: AudioStream = d.call("get_ui_stream", cue) as AudioStream
+		if stream == null or not (stream is AudioStreamWAV):
+			silent.append(String(cue))
+			continue
+		var wav: AudioStreamWAV = stream as AudioStreamWAV
+		var samples: PackedByteArray = wav.data
+		var peak: float = 0.0
+		var first: float = 0.0
+		var last: float = 0.0
+		var count: int = samples.size() / 2
+		for i: int in range(count):
+			var v: float = float(samples.decode_s16(i * 2)) / 32768.0
+			if i == 0:
+				first = absf(v)
+			if i == count - 1:
+				last = absf(v)
+			peak = maxf(peak, absf(v))
+		if peak < 0.01:
+			silent.append(String(cue))
+		if peak > 0.98:
+			clipped.append(String(cue))
+		if first > 0.02 or last > 0.02:
+			clicky.append(String(cue))
+	_assert(silent.is_empty(), "every ride cue is non-silent (%s)" % str(silent))
+	_assert(clipped.is_empty(), "no ride cue clips (%s)" % str(clipped))
+	_assert(clicky.is_empty(), "every ride cue starts and ends at zero (%s)" % str(clicky))
+
+	if d.has_method("reset_cue_counts") and d.has_method("play_ui_cue"):
+		d.call("reset_cue_counts")
+		for cue: StringName in names:
+			d.call("play_ui_cue", cue)
+		var counts: Dictionary = d.get("cue_fire_counts") as Dictionary
+		var once: bool = true
+		for cue: StringName in names:
+			if int(counts.get(cue, 0)) != 1:
+				once = false
+		_assert(once, "each cue counts exactly one fire (%s)" % str(counts))
+
+func _check_cues_stop_after_result() -> void:
+	var d: Node = _director()
+	if d == null or not d.has_method("stop_all_ride_cues"):
+		_assert(false, "AudioDirector exposes stop_all_ride_cues")
+		return
+	d.call("play_ui_cue", &"result")
+	d.call("play_ui_cue", &"fare")
+	d.call("stop_all_ride_cues")
+	await get_tree().create_timer(0.4).timeout
+	var playing: int = 0
+	for child: Node in d.get_children():
+		var p: AudioStreamPlayer = child as AudioStreamPlayer
+		if p != null and p.playing:
+			playing += 1
+	_assert(playing == 0, "no cue is still playing after the result stops them (%d playing)" % playing)
 
 func _finish() -> void:
 	if _failures == 0:
