@@ -12,6 +12,7 @@
 [ext_resource type="Script" path="res://scripts/route_controller.gd" id="route_controller"]
 [ext_resource type="Script" path="res://scripts/rival_tuktuk.gd" id="rival_tuktuk"]
 [ext_resource type="Script" path="res://scripts/route_ui.gd" id="route_ui"]
+[ext_resource type="Script" path="res://scripts/traffic_manager.gd" id="traffic_manager_script"]
 
 [sub_resource type="Environment" id="Env_day"]
 background_mode = 1
@@ -885,3 +886,7 @@ text = "وصلت أولاً"
 horizontal_alignment = 1
 vertical_alignment = 1
 autowrap_mode = 2
+
+[node name="TrafficManager" type="Node3D" parent="."]
+script = ExtResource("traffic_manager_script")
+
