@@ -5,8 +5,8 @@ extends Node
 ## lock isolation, and rival-first / player-first outcomes without altering RideManager.
 
 const DRIVING_SCENE_PATH := "res://scenes/driving.tscn"
-const DIRECT_GATE_POS := Vector3(0.0, 0.0, -112.0)
-const SIDE_GATE_POS := Vector3(-10.0, 0.0, -114.0)
+const DIRECT_GATE_POS := Vector3(0.0, 0.0, -130.0)
+const SIDE_GATE_POS := Vector3(-40.0, 0.0, -112.0)
 
 var _passed: int = 0
 var _failures: int = 0

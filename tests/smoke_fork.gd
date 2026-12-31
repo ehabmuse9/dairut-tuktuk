@@ -1,13 +1,14 @@
 extends Node
 
 const DRIVING_SCENE_PATH := "res://scenes/driving.tscn"
-const DIRECT_EXPECTED_LEN := 100.0
-const SIDE_EXPECTED_LEN := 128.86
+const DIRECT_EXPECTED_LEN := 190.0
+const SIDE_EXPECTED_LEN := 325.956
 const SIDE_LEN_TOLERANCE := 0.1
 const WALL_LEFT_X := -7.5
 const WALL_PROBE_Y := 1.25
 const CLEARANCE_RADIUS := 2.5
 
+var _passed := 0
 var _failures := 0
 
 func _ready() -> void:
@@ -30,7 +31,7 @@ func _ready() -> void:
 	_check_wall_left_gaps(space)
 	_check_side_centerline(space)
 
-	print("SUMMARY: %s (%d failure(s))" % ["PASS" if _failures == 0 else "FAIL", _failures])
+	print("SUMMARY: %s (%d checks, %d failure(s))" % ["PASS" if _failures == 0 else "FAIL", _passed + _failures, _failures])
 	get_tree().quit(0 if _failures == 0 else 1)
 
 func _check_route_lengths() -> void:
@@ -50,9 +51,12 @@ func _check_route_lengths() -> void:
 
 func _check_wall_left_gaps(space: PhysicsDirectSpaceState3D) -> void:
 	for probe: Dictionary in [
-		{"z": -110.0, "expect_wall": false, "label": "wall_left_gap1_z_-110_open"},
-		{"z": -200.0, "expect_wall": false, "label": "wall_left_gap2_z_-200_open"},
-		{"z": -150.0, "expect_wall": true, "label": "wall_left_mid_z_-150_solid"},
+		{"z": -105.0, "expect_wall": false, "label": "wall_left_gap1_z_-105_open"},
+		{"z": -290.0, "expect_wall": false, "label": "wall_left_gap2_z_-290_open"},
+		{"z": -99.0, "expect_wall": true, "label": "wall_left_north_of_gap1_z_-99_solid"},
+		{"z": -116.0, "expect_wall": true, "label": "wall_left_south_of_gap1_z_-116_solid"},
+		{"z": -200.0, "expect_wall": true, "label": "wall_left_mid_z_-200_solid"},
+		{"z": -305.0, "expect_wall": true, "label": "wall_left_south_of_gap2_z_-305_solid"},
 	]:
 		var z: float = probe["z"]
 		var expect_wall: bool = probe["expect_wall"]
@@ -129,6 +133,8 @@ func _check_side_centerline(space: PhysicsDirectSpaceState3D) -> void:
 	_report(clear_ok, "side_centerline_clearance", clear_detail)
 
 func _report(ok: bool, check_name: String, detail: String) -> void:
-	if not ok:
+	if ok:
+		_passed += 1
+	else:
 		_failures += 1
 	print("%s: %s (%s)" % ["PASS" if ok else "FAIL", check_name, detail])

@@ -1,9 +1,10 @@
 class_name RouteController
 extends Node
 
-## Part 2 of T04: checks the two lane decision gates during RIDE_ACTIVE,
-## enforces a one-shot route lock, resets on new trips, and emits route
-## and rival-outcome signals without modifying RideManager.
+## Part A of T04: locks the player's route only after they physically leave the
+## open junction mouth and enter one of the two branches (never on the centre
+## line inside the split), enforces a one-shot lock, resets on new trips, and
+## emits route and rival-outcome signals without modifying RideManager.
 
 signal route_locked(route_id: int)
 signal rival_outcome(player_first: bool)
@@ -14,18 +15,22 @@ enum Route {
 	SIDE = 2,
 }
 
-const SIDE_GATE_MIN_X := -38.0
-const SIDE_GATE_MAX_X := -7.5
-const SIDE_GATE_MAX_Z := -110.0
-const SIDE_GATE_MIN_Z := -130.0
+# Alternative (left, ~326 m) entry: strictly past WallLeft's outer face (-10.5)
+# along the departing side corridor.
+const SIDE_ENTRY_MIN_X := -96.0
+const SIDE_ENTRY_MAX_X := -11.5
+const SIDE_ENTRY_MAX_Z := ForkGeometry.GAP_1_START_Z + 1.0
+const SIDE_ENTRY_MIN_Z := ForkGeometry.GAP_2_START_Z - 6.0
 
-const DIRECT_GATE_MIN_X := -4.5
-const DIRECT_GATE_MAX_X := 4.5
-const DIRECT_GATE_MAX_Z := -110.0
-const DIRECT_GATE_MIN_Z := -130.0
+# Market (straight, 190 m) entry: strictly past the entire 14 m open junction
+# mouth (GAP_1_END_Z = -114.0) so turning left anywhere in the mouth stays unlocked.
+const DIRECT_ENTRY_MIN_X := -4.5
+const DIRECT_ENTRY_MAX_X := 4.5
+const DIRECT_ENTRY_MAX_Z := ForkGeometry.GAP_1_END_Z - 8.0
+const DIRECT_ENTRY_MIN_Z := -295.0
 
-const FORK_PAST_Z := -130.0
-const SIDE_CORRIDOR_MAX_X := -7.5
+const FORK_PAST_Z := -135.0
+const SIDE_CORRIDOR_MAX_X := -10.5
 
 @export var ride_manager_path: NodePath = ^"../RideManager"
 @export var player_path: NodePath = ^"../Tuktuk"
@@ -66,9 +71,9 @@ func check_position(pos: Vector3) -> void:
 		return
 	var x: float = pos.x
 	var z: float = pos.z
-	if x >= SIDE_GATE_MIN_X and x <= SIDE_GATE_MAX_X and z <= SIDE_GATE_MAX_Z and z >= SIDE_GATE_MIN_Z:
+	if x >= SIDE_ENTRY_MIN_X and x <= SIDE_ENTRY_MAX_X and z <= SIDE_ENTRY_MAX_Z and z >= SIDE_ENTRY_MIN_Z:
 		_lock_route(Route.SIDE)
-	elif x >= DIRECT_GATE_MIN_X and x <= DIRECT_GATE_MAX_X and z <= DIRECT_GATE_MAX_Z and z >= DIRECT_GATE_MIN_Z:
+	elif x >= DIRECT_ENTRY_MIN_X and x <= DIRECT_ENTRY_MAX_X and z <= DIRECT_ENTRY_MAX_Z and z >= DIRECT_ENTRY_MIN_Z:
 		_lock_route(Route.DIRECT)
 	elif z < FORK_PAST_Z:
 		_lock_route(Route.SIDE if x <= SIDE_CORRIDOR_MAX_X else Route.DIRECT)

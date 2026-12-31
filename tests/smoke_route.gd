@@ -21,9 +21,10 @@ class MockRideManager extends Node:
 		trip_phase = next_phase
 		phase_changed.emit(next_phase)
 
-const DIRECT_POS := Vector3(0.0, 0.0, -112.0)
-const SIDE_POS := Vector3(-10.0, 0.0, -114.0)
-const OUTSIDE_POS := Vector3(0.0, 0.0, -100.0)
+const DIRECT_POS := Vector3(0.0, 0.0, -130.0)
+const SIDE_POS := Vector3(-40.0, 0.0, -112.0)
+const OUTSIDE_POS := Vector3(0.0, 0.0, -105.0)
+const MOUTH_LEFT_POS := Vector3(-8.0, 0.0, -107.0)
 
 var _passed: int = 0
 var _failures: int = 0
@@ -105,7 +106,7 @@ func _run() -> void:
 	var direct_len: float = rc.get_route_length()
 	_record(
 		"direct_route_waypoints_and_length",
-		direct_pts.size() == 2 and is_equal_approx(direct_len, 100.0),
+		direct_pts.size() == 2 and is_equal_approx(direct_len, 190.0),
 		"pts=%d len=%.4f m" % [direct_pts.size(), direct_len]
 	)
 
@@ -157,7 +158,7 @@ func _run() -> void:
 	var side_len: float = rc.get_route_length()
 	_record(
 		"side_route_waypoints_and_length",
-		side_pts.size() == 6 and absf(side_len - 128.86) <= 0.1,
+		side_pts.size() == 6 and absf(side_len - 325.956) <= 0.1,
 		"pts=%d len=%.4f m" % [side_pts.size(), side_len]
 	)
 
