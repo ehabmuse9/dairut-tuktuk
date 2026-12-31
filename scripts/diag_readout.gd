@@ -3,7 +3,7 @@ extends CanvasLayer
 
 ## Diagnostic-only collision & recoil readout for T04.
 ## Read-only instrument: compares RivalTuktuk.impact_occurred (Source A)
-## against slide-collision hard stops observed on Tuktuk (Source B).
+## against displacement-based hard stops observed on Tuktuk (Source B).
 
 const FONT_PATH: String = "res://assets/fonts/Tajawal-Regular.ttf"
 const FONT_SIZE: int = 20
@@ -19,9 +19,11 @@ const PHASE_WAITING_FOR_PICKUP: int = 0
 const PHASE_RIDE_ACTIVE: int = 3
 
 const MPS_TO_KMH: float = 3.6
+const M_TO_CM: float = 100.0
 const MIN_SPEED_WINDOW_S: float = 0.30
-const HARD_STOP_MIN_PREV_SPEED_MPS: float = 2.0
-const HARD_STOP_KEEP_RATIO: float = 0.70
+const HARD_STOP_MIN_INTENDED_M: float = 0.02
+const HARD_STOP_MAX_ACTUAL_RATIO: float = 0.40
+const PIN_HISTORY_FRAMES: int = 30
 const UI_REFRESH_INTERVAL_S: float = 0.10
 const DASH: String = "-"
 
@@ -33,8 +35,10 @@ const ROW_TITLES: Array[String] = [
 	"أدنى سرعة بعد أ",
 	"توقفات حقيقية",
 	"آخر جسم أوقفك",
+	"مسافة أ / مسافة ب",
 	"سرعة أ / سرعة ب",
 	"مؤقت الارتداد عندها / الآن",
+	"مخفف / ثابت",
 ]
 
 @export var tuktuk_path: NodePath = ^"../Tuktuk"
@@ -52,6 +56,8 @@ var _ui_refresh_accum: float = 0.0
 
 var _has_prev_speed: bool = false
 var _prev_speed_mps: float = 0.0
+var _has_prev_pos: bool = false
+var _prev_pos: Vector3 = Vector3.ZERO
 
 # Source A: RivalTuktuk.impact_occurred
 var _a_count: int = 0
@@ -67,20 +73,28 @@ var _a_has_timer: bool = false
 var _a_timer_at_event: float = 0.0
 var _a_pending_frame_capture: bool = false
 
-# Source B: Tuktuk slide collision + >30% speed drop from >2.0 m/s
+# Source B: slide collision + actual planar displacement < 40% of intended (>= 0.02 m)
 var _b_count: int = 0
 var _b_has_event: bool = false
 var _b_last_collider: String = DASH
+var _b_actual_move_m: float = 0.0
+var _b_intended_move_m: float = 0.0
+var _b_has_before: bool = false
 var _b_speed_before_mps: float = 0.0
 var _b_speed_after_mps: float = 0.0
-var _b_min_speed_mps: float = 0.0
-var _b_window_remaining: float = 0.0
 var _b_has_timer: bool = false
 var _b_timer_at_event: float = 0.0
+
+# Ring buffer tracking pinned frames across the last 30 physics ticks.
+var _pin_ring: PackedByteArray = PackedByteArray()
+var _pin_ring_idx: int = 0
+var _pin_count_in_window: int = 0
 
 func _ready() -> void:
 	layer = 20
 	process_physics_priority = 100
+	_pin_ring.resize(PIN_HISTORY_FRAMES)
+	_pin_ring.fill(0)
 	_build_panel()
 	_resolve_nodes()
 	_connect_signals()
@@ -110,6 +124,14 @@ func _physics_process(delta: float) -> void:
 			cur_timer = float(raw_timer)
 			has_timer = true
 
+	var has_pos: bool = false
+	var cur_pos: Vector3 = Vector3.ZERO
+	var slide_count: int = 0
+	if _tuktuk_body != null:
+		cur_pos = _tuktuk_body.global_position
+		has_pos = true
+		slide_count = _tuktuk_body.get_slide_collision_count()
+
 	# Finalize Source A capture if RivalTuktuk emitted during this physics frame.
 	if _a_pending_frame_capture:
 		_a_pending_frame_capture = false
@@ -127,38 +149,50 @@ func _physics_process(delta: float) -> void:
 			_a_min_speed_mps = cur_speed
 		_a_window_remaining = maxf(0.0, _a_window_remaining - delta)
 
-	# Source B: detect slide-collision hard stop (>30% drop from >2.0 m/s).
-	var slide_count: int = 0
-	if _tuktuk_body != null:
-		slide_count = _tuktuk_body.get_slide_collision_count()
+	# Source B: compare actual planar displacement against intended movement.
+	var actual_move_m: float = 0.0
+	var intended_move_m: float = 0.0
+	var is_hard_stop: bool = false
+	if has_pos and _has_prev_pos and has_speed:
+		var dx: float = cur_pos.x - _prev_pos.x
+		var dz: float = cur_pos.z - _prev_pos.z
+		actual_move_m = sqrt(dx * dx + dz * dz)
+		intended_move_m = absf(cur_speed) * delta
+		is_hard_stop = (
+			slide_count > 0
+			and intended_move_m >= HARD_STOP_MIN_INTENDED_M
+			and actual_move_m < intended_move_m * HARD_STOP_MAX_ACTUAL_RATIO
+		)
 
-	var is_hard_stop: bool = (
-		has_speed
-		and _has_prev_speed
-		and slide_count > 0
-		and _prev_speed_mps > HARD_STOP_MIN_PREV_SPEED_MPS
-		and cur_speed < _prev_speed_mps * HARD_STOP_KEEP_RATIO
-	)
+	var old_pin: int = int(_pin_ring[_pin_ring_idx])
+	var new_pin: int = 1 if is_hard_stop else 0
+	_pin_ring[_pin_ring_idx] = new_pin
+	_pin_count_in_window += new_pin - old_pin
+	_pin_ring_idx = (_pin_ring_idx + 1) % PIN_HISTORY_FRAMES
+
 	if is_hard_stop:
 		_b_count += 1
 		_b_has_event = true
+		_b_actual_move_m = actual_move_m
+		_b_intended_move_m = intended_move_m
+		_b_has_before = _has_prev_speed
 		_b_speed_before_mps = _prev_speed_mps
 		_b_speed_after_mps = cur_speed
-		_b_min_speed_mps = cur_speed
-		_b_window_remaining = MIN_SPEED_WINDOW_S
 		_b_has_timer = has_timer
 		_b_timer_at_event = cur_timer
 		_b_last_collider = _extract_collider_name(_tuktuk_body.get_slide_collision(0))
-	elif _b_has_event and _b_window_remaining > 0.0:
-		if has_speed and cur_speed < _b_min_speed_mps:
-			_b_min_speed_mps = cur_speed
-		_b_window_remaining = maxf(0.0, _b_window_remaining - delta)
 
 	if has_speed:
 		_prev_speed_mps = cur_speed
 		_has_prev_speed = true
 	else:
 		_has_prev_speed = false
+
+	if has_pos:
+		_prev_pos = cur_pos
+		_has_prev_pos = true
+	else:
+		_has_prev_pos = false
 
 	_ui_refresh_accum += delta
 	if _ui_refresh_accum >= UI_REFRESH_INTERVAL_S:
@@ -310,6 +344,8 @@ func _handle_phase_changed(new_phase: int) -> void:
 func _reset_measurements() -> void:
 	_has_prev_speed = false
 	_prev_speed_mps = 0.0
+	_has_prev_pos = false
+	_prev_pos = Vector3.ZERO
 	_ui_refresh_accum = 0.0
 
 	_a_count = 0
@@ -328,12 +364,17 @@ func _reset_measurements() -> void:
 	_b_count = 0
 	_b_has_event = false
 	_b_last_collider = DASH
+	_b_actual_move_m = 0.0
+	_b_intended_move_m = 0.0
+	_b_has_before = false
 	_b_speed_before_mps = 0.0
 	_b_speed_after_mps = 0.0
-	_b_min_speed_mps = 0.0
-	_b_window_remaining = 0.0
 	_b_has_timer = false
 	_b_timer_at_event = 0.0
+
+	_pin_ring.fill(0)
+	_pin_ring_idx = 0
+	_pin_count_in_window = 0
 
 func _read_trip_phase() -> int:
 	if _ride_manager == null:
@@ -399,7 +440,7 @@ func _refresh_labels() -> void:
 	else:
 		_value_labels[4].text = DASH
 
-	# 6. Source B count
+	# 6. Source B count (displacement-based)
 	if _tuktuk_body != null:
 		_value_labels[5].text = str(_b_count)
 	else:
@@ -411,16 +452,24 @@ func _refresh_labels() -> void:
 	else:
 		_value_labels[6].text = DASH
 
-	# 8. B: before / after (km/h)
+	# 8. B: actual / intended movement on that frame (cm, 1 decimal)
 	if _b_has_event:
 		_value_labels[7].text = "%.1f / %.1f" % [
-			_b_speed_before_mps * MPS_TO_KMH,
-			_b_speed_after_mps * MPS_TO_KMH,
+			_b_actual_move_m * M_TO_CM,
+			_b_intended_move_m * M_TO_CM,
 		]
 	else:
 		_value_labels[7].text = DASH
 
-	# 9. B: _impact_timer at event / _impact_timer now (3 decimals)
+	# 9. B: speed before / at stop (km/h)
+	if _b_has_event:
+		var b_bef_str: String = "%.1f" % (_b_speed_before_mps * MPS_TO_KMH) if _b_has_before else DASH
+		var b_aft_str: String = "%.1f" % (_b_speed_after_mps * MPS_TO_KMH)
+		_value_labels[8].text = "%s / %s" % [b_bef_str, b_aft_str]
+	else:
+		_value_labels[8].text = DASH
+
+	# 10. B: _impact_timer at event / _impact_timer now (3 decimals)
 	var timer_at_str: String = "%.3f" % _b_timer_at_event if (_b_has_event and _b_has_timer) else DASH
 	var timer_now_str: String = DASH
 	if _tuktuk != null:
@@ -428,4 +477,10 @@ func _refresh_labels() -> void:
 		var now_type: int = typeof(raw_timer_now)
 		if now_type == TYPE_FLOAT or now_type == TYPE_INT:
 			timer_now_str = "%.3f" % float(raw_timer_now)
-	_value_labels[8].text = "%s / %s" % [timer_at_str, timer_now_str]
+	_value_labels[9].text = "%s / %s" % [timer_at_str, timer_now_str]
+
+	# 11. Pinned frames among the last 30 physics ticks
+	if _tuktuk_body != null:
+		_value_labels[10].text = "%d / %d" % [_pin_count_in_window, PIN_HISTORY_FRAMES]
+	else:
+		_value_labels[10].text = DASH
