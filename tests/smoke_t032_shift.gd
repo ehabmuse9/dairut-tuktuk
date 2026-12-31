@@ -110,6 +110,11 @@ func _check_chained_rides() -> void:
 
 func _check_shift_expiry() -> void:
 	var manager_id: int = ride.get_instance_id()
+	# The clock is held while the ride result card is up (by design), so leave
+	# the card first and then run the clock down.
+	if int(ride.get("trip_phase")) == 4:
+		ride.call("request_next_ride")
+		await get_tree().physics_frame
 	ride.set("shift_remaining", 0.05)
 	var ended: bool = false
 	for i: int in range(60):

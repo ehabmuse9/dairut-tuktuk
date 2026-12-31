@@ -59,6 +59,7 @@ var _last_reported_shift_second: int = -1
 var _dropoff_stop_frames: int = 0
 var _has_dropoff_sample: bool = false
 var _last_dropoff_pos: Vector3 = Vector3.ZERO
+var _defer_shift_end_for_offer_ride: bool = false
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _rng_seeded: bool = false
 
@@ -86,7 +87,7 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if trip_phase == Phase.SHIFT_RESULT:
+	if trip_phase == Phase.SHIFT_RESULT or trip_phase == Phase.RIDE_RESULT:
 		return
 
 	if _post_modal_unlock_timer > 0.0:
@@ -99,7 +100,7 @@ func _physics_process(delta: float) -> void:
 			_last_reported_shift_second = whole_seconds
 			shift_time_updated.emit(shift_remaining)
 
-	if shift_remaining <= 0.0:
+	if shift_remaining <= 0.0 and trip_phase != Phase.OFFER_OPEN and not _defer_shift_end_for_offer_ride:
 		_end_shift()
 		return
 
@@ -114,7 +115,6 @@ func _physics_process(delta: float) -> void:
 				and absf(_tuktuk.speed) <= stop_speed_threshold
 				and _horizontal_distance_to(_passenger) <= pickup_radius
 			):
-				_reset_offer_state()
 				_set_phase(Phase.OFFER_OPEN)
 		Phase.PICKUP_LOCKOUT:
 			if _horizontal_distance_to(_passenger) > rearm_distance:
@@ -201,7 +201,9 @@ func request_leave() -> void:
 	if trip_phase != Phase.OFFER_OPEN:
 		return
 	retry_armed = false
-	_reset_offer_state()
+	if shift_remaining <= 0.0:
+		_end_shift()
+		return
 	_set_phase(Phase.PICKUP_LOCKOUT)
 
 
@@ -218,6 +220,7 @@ func request_next_ride() -> void:
 	passenger_available = true
 	retry_armed = true
 	dropoff_active = false
+	_defer_shift_end_for_offer_ride = false
 	_reset_dropoff_stop_tracking()
 	_last_reported_distance = -1.0
 	_post_modal_unlock_timer = 0.0
@@ -225,7 +228,38 @@ func request_next_ride() -> void:
 	_set_phase(Phase.WAITING_FOR_PICKUP)
 
 
+func request_restart_shift() -> void:
+	if trip_phase != Phase.SHIFT_RESULT:
+		return
+
+	shift_remaining = maxf(0.0, shift_duration)
+	_last_reported_shift_second = maxi(0, ceili(shift_remaining))
+	shift_total_fare = 0
+	completed_rides = 0
+	completion_count = 0
+	refused_haggles = 0
+	abandoned_offers = 0
+	voided_in_flight = 0
+
+	agreed_fare = 0
+	fare_earned = 0
+	fare_paid = false
+	passenger_available = true
+	retry_armed = true
+	dropoff_active = false
+	_defer_shift_end_for_offer_ride = false
+	_reset_dropoff_stop_tracking()
+	_last_reported_distance = -1.0
+	_post_modal_unlock_timer = 0.0
+	_reset_offer_state()
+
+	shift_time_updated.emit(shift_remaining)
+	_set_phase(Phase.WAITING_FOR_PICKUP)
+
+
 func _accept_with_fare(fare: int) -> void:
+	if shift_remaining <= 0.0:
+		_defer_shift_end_for_offer_ride = true
 	agreed_fare = fare
 	dropoff_active = true
 	fare_paid = false
@@ -265,6 +299,7 @@ func _end_shift() -> void:
 		dropoff_active = false
 		_reset_dropoff_stop_tracking()
 
+	_defer_shift_end_for_offer_ride = false
 	shift_remaining = 0.0
 	_post_modal_unlock_timer = 0.0
 	if _last_reported_shift_second != 0:

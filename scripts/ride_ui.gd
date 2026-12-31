@@ -2,10 +2,10 @@ class_name RideUI
 extends CanvasLayer
 
 const OFFER_TITLE_TEXT: String = "زبون على الرصيف"
-const OFFER_MESSAGE_FORMAT: String = "عايز أوصل قدام، بـ %d جنيه"
+const OFFER_MESSAGE_FORMAT: String = "عايز أوصل قدام، بـ %d جنيه\nمحاولة فصال واحدة وممكن يرفض (%d%% قبول)"
 const OFFER_REFUSED_MESSAGE_FORMAT: String = "الزبون رفض الزيادة، العرض ثابت على %d جنيه"
 const RIDE_BUTTON_FORMAT: String = "اركب (%d جنيه)"
-const HAGGLE_BUTTON_FORMAT: String = "فاصل (%d جنيه)"
+const HAGGLE_BUTTON_FORMAT: String = "فاصل على %d جنيه؟ (%d%%)"
 const HAGGLE_SPENT_BUTTON_TEXT: String = "تمت المحاولة"
 const LEAVE_BUTTON_TEXT: String = "سيبه وامشي"
 const SHIFT_TIME_FORMAT: String = "%02d:%02d"
@@ -18,7 +18,7 @@ const SHIFT_RESULT_TITLE_TEXT: String = "انتهى الشفت!"
 const SHIFT_OUTCOME_EARNED_TEXT: String = "النتيجة: شفت ناجح"
 const SHIFT_OUTCOME_EMPTY_TEXT: String = "النتيجة: مفيش مشاوير مكتملة"
 const SHIFT_RESULT_SUMMARY_FORMAT: String = "إجمالي الأجرة: %d جنيه\nالمشاوير المكتملة: %d\nمفاوضات مرفوضة: %d\nمتروكة: %d | ملغاة: %d\n%s"
-const SHIFT_ENDED_BUTTON_TEXT: String = "انتهى الشفت"
+const RESTART_SHIFT_BUTTON_TEXT: String = "ابدأ شفت جديد"
 
 @export var ride_manager_path: NodePath
 @export var offer_overlay_path: NodePath
@@ -103,6 +103,14 @@ func _resolve_nodes() -> void:
 		push_error("RideUI: result fare Label not found at '%s'" % result_fare_label_path)
 	if _replay_button == null:
 		push_error("RideUI: replay TouchActionButton not found at '%s'" % replay_button_path)
+	if _offer_overlay != null:
+		if _offer_title_label == null:
+			push_error("RideUI: OfferTitle Label not found at '%s/OfferCard/OfferTitle'" % offer_overlay_path)
+		if _offer_message_label == null:
+			push_error("RideUI: OfferMessage Label not found at '%s/OfferCard/OfferMessage'" % offer_overlay_path)
+	if _result_overlay != null:
+		if _result_title_label == null:
+			push_error("RideUI: ResultTitle Label not found at '%s/ResultCard/ResultTitle'" % result_overlay_path)
 
 	if _ride_manager != null and not _ride_manager.passenger_path.is_empty():
 		var passenger: Node3D = _ride_manager.get_node_or_null(_ride_manager.passenger_path) as Node3D
@@ -143,7 +151,7 @@ func _configure_static_ui() -> void:
 		haggle_fare = _ride_manager.haggle_fare
 
 	_apply_button_text(_ride_button, RIDE_BUTTON_FORMAT % base_fare)
-	_apply_button_text(_haggle_button, HAGGLE_BUTTON_FORMAT % haggle_fare)
+	_apply_button_text(_haggle_button, HAGGLE_BUTTON_FORMAT % [haggle_fare, _get_haggle_chance_percent()])
 	_apply_button_text(_leave_button, LEAVE_BUTTON_TEXT)
 	_apply_button_text(_replay_button, NEXT_RIDE_BUTTON_TEXT)
 
@@ -159,7 +167,7 @@ func _connect_signals() -> void:
 	if _leave_button != null:
 		_leave_button.activated.connect(_ride_manager.request_leave)
 	if _replay_button != null:
-		_replay_button.activated.connect(_ride_manager.request_next_ride)
+		_replay_button.activated.connect(_on_replay_button_activated)
 
 	_ride_manager.phase_changed.connect(_on_phase_changed)
 	_ride_manager.distance_updated.connect(_on_distance_updated)
@@ -167,6 +175,15 @@ func _connect_signals() -> void:
 	_ride_manager.haggle_resolved.connect(_on_haggle_resolved)
 	_ride_manager.shift_time_updated.connect(_on_shift_time_updated)
 	_ride_manager.shift_ended.connect(_on_shift_ended)
+
+
+func _on_replay_button_activated() -> void:
+	if _ride_manager == null:
+		return
+	if _ride_manager.trip_phase == RideManager.Phase.SHIFT_RESULT:
+		_ride_manager.request_restart_shift()
+	else:
+		_ride_manager.request_next_ride()
 
 
 func _on_phase_changed(phase: RideManager.Phase) -> void:
@@ -183,9 +200,11 @@ func _on_shift_time_updated(seconds_remaining: float) -> void:
 	_update_hud_label()
 
 
-func _on_haggle_resolved(_accepted: bool) -> void:
+func _on_haggle_resolved(accepted: bool) -> void:
 	if _ride_manager != null and _ride_manager.trip_phase == RideManager.Phase.OFFER_OPEN:
 		_update_offer_panel()
+	if not accepted:
+		_apply_refusal_message()
 
 
 func _on_ride_completed(fare_earned: int) -> void:
@@ -220,9 +239,9 @@ func _apply_phase(phase: RideManager.Phase) -> void:
 			haggle_available = false
 		_haggle_button.set_enabled(haggle_available)
 	if _replay_button != null:
-		_replay_button.set_enabled(show_ride_result)
+		_replay_button.set_enabled(show_ride_result or show_shift_result)
 		if show_shift_result:
-			_apply_button_text(_replay_button, SHIFT_ENDED_BUTTON_TEXT)
+			_apply_button_text(_replay_button, RESTART_SHIFT_BUTTON_TEXT)
 		else:
 			_apply_button_text(_replay_button, NEXT_RIDE_BUTTON_TEXT)
 
@@ -259,15 +278,40 @@ func _update_offer_panel() -> void:
 		if _haggle_button != null:
 			_haggle_button.set_enabled(false)
 	else:
-		_apply_button_text(_haggle_button, HAGGLE_BUTTON_FORMAT % _ride_manager.haggle_fare)
+		_apply_button_text(
+			_haggle_button,
+			HAGGLE_BUTTON_FORMAT % [_ride_manager.haggle_fare, _get_haggle_chance_percent()]
+		)
 		if _haggle_button != null:
 			_haggle_button.set_enabled(_ride_manager.trip_phase == RideManager.Phase.OFFER_OPEN)
 
 	if _offer_message_label != null:
 		if _ride_manager.haggle_refused:
-			_offer_message_label.text = OFFER_REFUSED_MESSAGE_FORMAT % _ride_manager.base_fare
+			_apply_refusal_message()
 		else:
-			_offer_message_label.text = OFFER_MESSAGE_FORMAT % _ride_manager.base_fare
+			_offer_message_label.text = OFFER_MESSAGE_FORMAT % [
+				_ride_manager.base_fare,
+				_get_haggle_chance_percent(),
+			]
+
+
+func _apply_refusal_message() -> void:
+	if _offer_message_label == null:
+		return
+	var base_fare: int = 20
+	if _ride_manager != null:
+		if not _ride_manager.offer_message.is_empty():
+			_offer_message_label.text = _ride_manager.offer_message
+			return
+		base_fare = _ride_manager.base_fare
+	_offer_message_label.text = OFFER_REFUSED_MESSAGE_FORMAT % base_fare
+
+
+func _get_haggle_chance_percent() -> int:
+	var chance: float = 0.6
+	if _ride_manager != null:
+		chance = _ride_manager.haggle_accept_chance
+	return int(roundf(clampf(chance, 0.0, 1.0) * 100.0))
 
 
 func _update_hud_label() -> void:
