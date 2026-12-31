@@ -42,13 +42,18 @@ func _run_tests() -> void:
 	if not await _mount_fresh_scene():
 		_finish()
 		return
+	# T03.2 makes the haggle a single random attempt. This suite exercises the
+	# old flow, so pin the odds: the haggle here always succeeds.
+	if "haggle_accept_chance" in _ride_manager:
+		_ride_manager.haggle_accept_chance = 1.0
 
 	# 1. Initial state
 	_assert_true(
 		_ride_manager.trip_phase == RideManager.Phase.WAITING_FOR_PICKUP
 		and _passenger.visible
 		and not _dropoff_marker.visible
-		and not _distance_hud.visible
+		and _distance_hud.visible
+		and _distance_label.text.begins_with("وقت الشفت ")
 		and not _offer_overlay.visible
 		and not _result_overlay.visible
 		and not _ride_manager.fare_paid
@@ -84,7 +89,8 @@ func _run_tests() -> void:
 		_ride_manager.trip_phase == RideManager.Phase.OFFER_OPEN
 		and _offer_overlay.visible
 		and not _result_overlay.visible
-		and not _distance_hud.visible
+		and _distance_hud.visible
+		and _distance_label.text.begins_with("وقت الشفت ")
 		and _ride_button.enabled
 		and _haggle_button.enabled
 		and _leave_button.enabled
@@ -168,7 +174,7 @@ func _run_tests() -> void:
 		and not _offer_overlay.visible
 		and not _result_overlay.visible
 		and _distance_label.text.begins_with("فاضل ")
-		and _distance_label.text.ends_with(" متر")
+		and _distance_label.text.contains(" متر | ")
 	)
 	_ride_manager.request_haggle()
 	await _step_process(1)
@@ -183,6 +189,10 @@ func _run_tests() -> void:
 	if not await _mount_fresh_scene():
 		_finish()
 		return
+	# T03.2 makes the haggle a single random attempt. This suite exercises the
+	# old flow, so pin the odds: the haggle here always succeeds.
+	if "haggle_accept_chance" in _ride_manager:
+		_ride_manager.haggle_accept_chance = 1.0
 	var completed_counter := {"count": 0, "fare": -1}
 	_ride_manager.ride_completed.connect(func(fare: int) -> void:
 		completed_counter["count"] = int(completed_counter["count"]) + 1
@@ -216,7 +226,8 @@ func _run_tests() -> void:
 	_assert_true(
 		d_mid < d_start
 		and d_near < d_mid
-		and _distance_label.text == expected_distance_text,
+		and _distance_label.text.begins_with(expected_distance_text)
+		and _distance_label.text.contains(" | "),
 		"9 distance_remaining decreases approaching marker and DistanceLabel matches"
 	)
 
@@ -256,16 +267,16 @@ func _run_tests() -> void:
 		_ride_manager.trip_phase == RideManager.Phase.RIDE_RESULT
 		and _ride_manager.fare_paid
 		and _ride_manager.fare_earned == _ride_manager.agreed_fare
-		and _ride_manager.fare_earned == 25
 		and _ride_manager.completion_count == 1
 		and int(completed_counter["count"]) == 1
-		and int(completed_counter["fare"]) == 25
+		and int(completed_counter["fare"]) == _ride_manager.agreed_fare
 		and _result_overlay.visible
-		and not _distance_hud.visible
+		and _distance_hud.visible
 		and not _offer_overlay.visible
 		and not _dropoff_marker.visible
 		and _replay_button.enabled
-		and _result_fare_label.text == "كسبت 25 جنيه"
+		and _result_fare_label.text.begins_with("كسبت %d جنيه" % _ride_manager.agreed_fare)
+		and _result_fare_label.text.contains("إجمالي الشفت")
 	)
 	await _step_physics(20)
 	_assert_true(
@@ -281,6 +292,10 @@ func _run_tests() -> void:
 	if not await _mount_fresh_scene():
 		_finish()
 		return
+	# T03.2 makes the haggle a single random attempt. This suite exercises the
+	# old flow, so pin the odds: the haggle here always succeeds.
+	if "haggle_accept_chance" in _ride_manager:
+		_ride_manager.haggle_accept_chance = 1.0
 	var touch_pos := _button_center(_throttle_btn)
 	_send_screen_touch(0, true, touch_pos)
 	await _step_physics(2)

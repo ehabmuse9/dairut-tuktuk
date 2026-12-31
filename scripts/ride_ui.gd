@@ -2,14 +2,23 @@ class_name RideUI
 extends CanvasLayer
 
 const OFFER_TITLE_TEXT: String = "زبون على الرصيف"
-const OFFER_MESSAGE_TEXT: String = "عايز أوصل قدام، بـ 20 جنيه"
-const RIDE_BUTTON_TEXT: String = "اركب (20 جنيه)"
-const HAGGLE_BUTTON_TEXT: String = "فاصل (25 جنيه)"
+const OFFER_MESSAGE_FORMAT: String = "عايز أوصل قدام، بـ %d جنيه"
+const OFFER_REFUSED_MESSAGE_FORMAT: String = "الزبون رفض الزيادة، العرض ثابت على %d جنيه"
+const RIDE_BUTTON_FORMAT: String = "اركب (%d جنيه)"
+const HAGGLE_BUTTON_FORMAT: String = "فاصل (%d جنيه)"
+const HAGGLE_SPENT_BUTTON_TEXT: String = "تمت المحاولة"
 const LEAVE_BUTTON_TEXT: String = "سيبه وامشي"
-const DISTANCE_TEXT_FORMAT: String = "فاضل %d متر"
+const SHIFT_TIME_FORMAT: String = "%02d:%02d"
+const HUD_SHIFT_ONLY_FORMAT: String = "وقت الشفت %s"
+const HUD_DISTANCE_AND_TIME_FORMAT: String = "فاضل %d متر | %s"
 const RESULT_TITLE_TEXT: String = "وصلنا بالسلامة!"
-const RESULT_FARE_TEXT_FORMAT: String = "كسبت %d جنيه"
-const REPLAY_BUTTON_TEXT: String = "العب تاني"
+const RESULT_FARE_FORMAT: String = "كسبت %d جنيه\nإجمالي الشفت: %d جنيه | المشاوير: %d"
+const NEXT_RIDE_BUTTON_TEXT: String = "المشوار اللي بعده"
+const SHIFT_RESULT_TITLE_TEXT: String = "انتهى الشفت!"
+const SHIFT_OUTCOME_EARNED_TEXT: String = "النتيجة: شفت ناجح"
+const SHIFT_OUTCOME_EMPTY_TEXT: String = "النتيجة: مفيش مشاوير مكتملة"
+const SHIFT_RESULT_SUMMARY_FORMAT: String = "إجمالي الأجرة: %d جنيه\nالمشاوير المكتملة: %d\nمفاوضات مرفوضة: %d\nمتروكة: %d | ملغاة: %d\n%s"
+const SHIFT_ENDED_BUTTON_TEXT: String = "انتهى الشفت"
 
 @export var ride_manager_path: NodePath
 @export var offer_overlay_path: NodePath
@@ -24,7 +33,10 @@ const REPLAY_BUTTON_TEXT: String = "العب تاني"
 
 var _ride_manager: RideManager
 var _offer_overlay: Control
+var _offer_title_label: Label
+var _offer_message_label: Label
 var _result_overlay: Control
+var _result_title_label: Label
 var _distance_hud: Control
 var _distance_label: Label
 var _ride_button: TouchActionButton
@@ -33,6 +45,8 @@ var _leave_button: TouchActionButton
 var _result_fare_label: Label
 var _replay_button: TouchActionButton
 var _wait_ring: Node3D
+var _last_distance_meters: int = 0
+var _last_shift_seconds_remaining: float = 0.0
 
 
 func _ready() -> void:
@@ -40,6 +54,7 @@ func _ready() -> void:
 	_configure_static_ui()
 	_connect_signals()
 	if _ride_manager != null:
+		_last_shift_seconds_remaining = _ride_manager.shift_remaining
 		_apply_phase(_ride_manager.trip_phase)
 	else:
 		_apply_phase(RideManager.Phase.WAITING_FOR_PICKUP)
@@ -56,6 +71,17 @@ func _resolve_nodes() -> void:
 	_leave_button = get_node_or_null(leave_button_path) as TouchActionButton
 	_result_fare_label = get_node_or_null(result_fare_label_path) as Label
 	_replay_button = get_node_or_null(replay_button_path) as TouchActionButton
+
+	if _offer_overlay != null:
+		var offer_card: Control = _offer_overlay.get_node_or_null("OfferCard") as Control
+		if offer_card != null:
+			_offer_title_label = offer_card.get_node_or_null("OfferTitle") as Label
+			_offer_message_label = offer_card.get_node_or_null("OfferMessage") as Label
+
+	if _result_overlay != null:
+		var result_card: Control = _result_overlay.get_node_or_null("ResultCard") as Control
+		if result_card != null:
+			_result_title_label = result_card.get_node_or_null("ResultTitle") as Label
 
 	if _ride_manager == null:
 		push_error("RideUI: RideManager not found at '%s'" % ride_manager_path)
@@ -79,7 +105,7 @@ func _resolve_nodes() -> void:
 		push_error("RideUI: replay TouchActionButton not found at '%s'" % replay_button_path)
 
 	if _ride_manager != null and not _ride_manager.passenger_path.is_empty():
-		var passenger := _ride_manager.get_node_or_null(_ride_manager.passenger_path) as Node3D
+		var passenger: Node3D = _ride_manager.get_node_or_null(_ride_manager.passenger_path) as Node3D
 		if passenger != null:
 			_wait_ring = passenger.get_node_or_null("WaitRing") as Node3D
 
@@ -92,25 +118,34 @@ func _configure_static_ui() -> void:
 	if _result_fare_label != null:
 		_result_fare_label.text_direction = Control.TEXT_DIRECTION_AUTO
 
-	var offer_card: Control = null
 	if _offer_overlay != null:
-		offer_card = _offer_overlay.get_node_or_null("OfferCard") as Control
-	if offer_card != null:
-		offer_card.layout_direction = Control.LAYOUT_DIRECTION_RTL
-		_apply_optional_label(offer_card, "OfferTitle", OFFER_TITLE_TEXT)
-		_apply_optional_label(offer_card, "OfferMessage", OFFER_MESSAGE_TEXT)
+		var offer_card: Control = _offer_overlay.get_node_or_null("OfferCard") as Control
+		if offer_card != null:
+			offer_card.layout_direction = Control.LAYOUT_DIRECTION_RTL
+	if _offer_title_label != null:
+		_offer_title_label.text = OFFER_TITLE_TEXT
+		_offer_title_label.text_direction = Control.TEXT_DIRECTION_AUTO
+	if _offer_message_label != null:
+		_offer_message_label.text_direction = Control.TEXT_DIRECTION_AUTO
 
-	var result_card: Control = null
 	if _result_overlay != null:
-		result_card = _result_overlay.get_node_or_null("ResultCard") as Control
-	if result_card != null:
-		result_card.layout_direction = Control.LAYOUT_DIRECTION_RTL
-		_apply_optional_label(result_card, "ResultTitle", RESULT_TITLE_TEXT)
+		var result_card: Control = _result_overlay.get_node_or_null("ResultCard") as Control
+		if result_card != null:
+			result_card.layout_direction = Control.LAYOUT_DIRECTION_RTL
+	if _result_title_label != null:
+		_result_title_label.text = RESULT_TITLE_TEXT
+		_result_title_label.text_direction = Control.TEXT_DIRECTION_AUTO
 
-	_apply_button_text(_ride_button, RIDE_BUTTON_TEXT)
-	_apply_button_text(_haggle_button, HAGGLE_BUTTON_TEXT)
+	var base_fare: int = 20
+	var haggle_fare: int = 25
+	if _ride_manager != null:
+		base_fare = _ride_manager.base_fare
+		haggle_fare = _ride_manager.haggle_fare
+
+	_apply_button_text(_ride_button, RIDE_BUTTON_FORMAT % base_fare)
+	_apply_button_text(_haggle_button, HAGGLE_BUTTON_FORMAT % haggle_fare)
 	_apply_button_text(_leave_button, LEAVE_BUTTON_TEXT)
-	_apply_button_text(_replay_button, REPLAY_BUTTON_TEXT)
+	_apply_button_text(_replay_button, NEXT_RIDE_BUTTON_TEXT)
 
 
 func _connect_signals() -> void:
@@ -124,11 +159,14 @@ func _connect_signals() -> void:
 	if _leave_button != null:
 		_leave_button.activated.connect(_ride_manager.request_leave)
 	if _replay_button != null:
-		_replay_button.activated.connect(_ride_manager.request_replay)
+		_replay_button.activated.connect(_ride_manager.request_next_ride)
 
 	_ride_manager.phase_changed.connect(_on_phase_changed)
 	_ride_manager.distance_updated.connect(_on_distance_updated)
 	_ride_manager.ride_completed.connect(_on_ride_completed)
+	_ride_manager.haggle_resolved.connect(_on_haggle_resolved)
+	_ride_manager.shift_time_updated.connect(_on_shift_time_updated)
+	_ride_manager.shift_ended.connect(_on_shift_ended)
 
 
 func _on_phase_changed(phase: RideManager.Phase) -> void:
@@ -136,38 +174,57 @@ func _on_phase_changed(phase: RideManager.Phase) -> void:
 
 
 func _on_distance_updated(distance_meters: float) -> void:
-	if _distance_label == null:
-		return
-	var meters := maxi(0, int(roundf(distance_meters)))
-	_distance_label.text = DISTANCE_TEXT_FORMAT % meters
+	_last_distance_meters = maxi(0, int(roundf(distance_meters)))
+	_update_hud_label()
+
+
+func _on_shift_time_updated(seconds_remaining: float) -> void:
+	_last_shift_seconds_remaining = maxf(0.0, seconds_remaining)
+	_update_hud_label()
+
+
+func _on_haggle_resolved(_accepted: bool) -> void:
+	if _ride_manager != null and _ride_manager.trip_phase == RideManager.Phase.OFFER_OPEN:
+		_update_offer_panel()
 
 
 func _on_ride_completed(fare_earned: int) -> void:
-	if _result_fare_label == null:
-		return
-	_result_fare_label.text = RESULT_FARE_TEXT_FORMAT % fare_earned
+	_update_ride_result_card(fare_earned)
+
+
+func _on_shift_ended(total_fare: int, rides_completed: int) -> void:
+	_update_shift_result_card(total_fare, rides_completed)
 
 
 func _apply_phase(phase: RideManager.Phase) -> void:
-	var show_offer := phase == RideManager.Phase.OFFER_OPEN
-	var show_distance := phase == RideManager.Phase.RIDE_ACTIVE
-	var show_result := phase == RideManager.Phase.RIDE_RESULT
+	var show_offer: bool = phase == RideManager.Phase.OFFER_OPEN
+	var show_hud: bool = phase != RideManager.Phase.SHIFT_RESULT
+	var show_ride_result: bool = phase == RideManager.Phase.RIDE_RESULT
+	var show_shift_result: bool = phase == RideManager.Phase.SHIFT_RESULT
+	var show_result: bool = show_ride_result or show_shift_result
 
 	if _offer_overlay != null:
 		_offer_overlay.visible = show_offer
 	if _distance_hud != null:
-		_distance_hud.visible = show_distance
+		_distance_hud.visible = show_hud
 	if _result_overlay != null:
 		_result_overlay.visible = show_result
 
 	if _ride_button != null:
 		_ride_button.set_enabled(show_offer)
-	if _haggle_button != null:
-		_haggle_button.set_enabled(show_offer)
 	if _leave_button != null:
 		_leave_button.set_enabled(show_offer)
+	if _haggle_button != null:
+		var haggle_available: bool = show_offer
+		if _ride_manager != null and _ride_manager.haggle_attempted:
+			haggle_available = false
+		_haggle_button.set_enabled(haggle_available)
 	if _replay_button != null:
-		_replay_button.set_enabled(show_result)
+		_replay_button.set_enabled(show_ride_result)
+		if show_shift_result:
+			_apply_button_text(_replay_button, SHIFT_ENDED_BUTTON_TEXT)
+		else:
+			_apply_button_text(_replay_button, NEXT_RIDE_BUTTON_TEXT)
 
 	if _wait_ring != null:
 		_wait_ring.visible = (
@@ -175,24 +232,105 @@ func _apply_phase(phase: RideManager.Phase) -> void:
 			or phase == RideManager.Phase.PICKUP_LOCKOUT
 		)
 
-	if show_distance and _ride_manager != null:
-		_on_distance_updated(roundf(_ride_manager.get_distance_remaining()))
-	if show_result and _ride_manager != null:
-		_on_ride_completed(_ride_manager.fare_earned)
+	if _ride_manager != null:
+		_last_shift_seconds_remaining = _ride_manager.shift_remaining
+		if phase == RideManager.Phase.RIDE_ACTIVE:
+			_last_distance_meters = maxi(0, int(roundf(_ride_manager.get_distance_remaining())))
+
+	if show_offer:
+		_update_offer_panel()
+	if show_hud:
+		_update_hud_label()
+	if show_ride_result and _ride_manager != null:
+		_update_ride_result_card(_ride_manager.fare_earned)
+	if show_shift_result and _ride_manager != null:
+		_update_shift_result_card(_ride_manager.shift_total_fare, _ride_manager.completed_rides)
+
+
+func _update_offer_panel() -> void:
+	if _ride_manager == null:
+		return
+
+	_apply_button_text(_ride_button, RIDE_BUTTON_FORMAT % _ride_manager.base_fare)
+	_apply_button_text(_leave_button, LEAVE_BUTTON_TEXT)
+
+	if _ride_manager.haggle_attempted:
+		_apply_button_text(_haggle_button, HAGGLE_SPENT_BUTTON_TEXT)
+		if _haggle_button != null:
+			_haggle_button.set_enabled(false)
+	else:
+		_apply_button_text(_haggle_button, HAGGLE_BUTTON_FORMAT % _ride_manager.haggle_fare)
+		if _haggle_button != null:
+			_haggle_button.set_enabled(_ride_manager.trip_phase == RideManager.Phase.OFFER_OPEN)
+
+	if _offer_message_label != null:
+		if _ride_manager.haggle_refused:
+			_offer_message_label.text = OFFER_REFUSED_MESSAGE_FORMAT % _ride_manager.base_fare
+		else:
+			_offer_message_label.text = OFFER_MESSAGE_FORMAT % _ride_manager.base_fare
+
+
+func _update_hud_label() -> void:
+	if _distance_label == null:
+		return
+
+	var time_text: String = _format_shift_time(_last_shift_seconds_remaining)
+	if _ride_manager != null and _ride_manager.trip_phase == RideManager.Phase.RIDE_ACTIVE:
+		_distance_label.text = HUD_DISTANCE_AND_TIME_FORMAT % [_last_distance_meters, time_text]
+	else:
+		_distance_label.text = HUD_SHIFT_ONLY_FORMAT % time_text
+
+
+func _update_ride_result_card(fare_earned: int) -> void:
+	if _result_title_label != null:
+		_result_title_label.text = RESULT_TITLE_TEXT
+
+	if _result_fare_label != null:
+		var total_fare: int = fare_earned
+		var rides: int = 1
+		if _ride_manager != null:
+			total_fare = _ride_manager.shift_total_fare
+			rides = _ride_manager.completed_rides
+		_result_fare_label.text = RESULT_FARE_FORMAT % [fare_earned, total_fare, rides]
+
+
+func _update_shift_result_card(total_fare: int, rides_completed: int) -> void:
+	if _result_title_label != null:
+		_result_title_label.text = SHIFT_RESULT_TITLE_TEXT
+
+	if _result_fare_label != null:
+		var refused: int = 0
+		var abandoned: int = 0
+		var voided: int = 0
+		if _ride_manager != null:
+			refused = _ride_manager.refused_haggles
+			abandoned = _ride_manager.abandoned_offers
+			voided = _ride_manager.voided_in_flight
+		var outcome_text: String = SHIFT_OUTCOME_EMPTY_TEXT
+		if rides_completed > 0:
+			outcome_text = SHIFT_OUTCOME_EARNED_TEXT
+		_result_fare_label.text = SHIFT_RESULT_SUMMARY_FORMAT % [
+			total_fare,
+			rides_completed,
+			refused,
+			abandoned,
+			voided,
+			outcome_text,
+		]
+
+
+func _format_shift_time(seconds_remaining: float) -> String:
+	var total_seconds: int = maxi(0, ceili(seconds_remaining))
+	var minutes: int = total_seconds / 60
+	var seconds: int = total_seconds % 60
+	return SHIFT_TIME_FORMAT % [minutes, seconds]
 
 
 func _apply_button_text(button: TouchActionButton, text: String) -> void:
 	if button == null:
 		return
 	button.button_text = text
-	var label := button.get_node_or_null("Label") as Label
-	if label != null:
-		label.text = text
-		label.text_direction = Control.TEXT_DIRECTION_AUTO
-
-
-func _apply_optional_label(parent: Node, node_name: String, text: String) -> void:
-	var label := parent.get_node_or_null(node_name) as Label
+	var label: Label = button.get_node_or_null("Label") as Label
 	if label != null:
 		label.text = text
 		label.text_direction = Control.TEXT_DIRECTION_AUTO
