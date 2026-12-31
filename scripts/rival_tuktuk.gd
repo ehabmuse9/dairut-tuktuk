@@ -174,8 +174,11 @@ func start_race() -> void:
 	_rebuild_waypoints(dropoff)
 	_has_last_player_pos = false
 	_active = true
-	if _pending_blocker_enable:
+	_ensure_blocker_attached()
+	if _pending_blocker_enable or not _blocker_enabled:
 		_try_enable_blocker()
+	if not _blocker_enabled:
+		_ensure_clear_start_with_blocker()
 
 func reset_rival() -> void:
 	_active = false
@@ -307,7 +310,7 @@ func _disable_blocker() -> void:
 	if _blocker != null and is_instance_valid(_blocker):
 		_blocker.collision_layer = 0
 	if _blocker_shape != null and is_instance_valid(_blocker_shape):
-		_blocker_shape.set_deferred("disabled", true)
+		_blocker_shape.disabled = true
 
 func _try_enable_blocker() -> void:
 	if _blocker == null or not is_instance_valid(_blocker) or _blocker_shape == null:
@@ -333,16 +336,49 @@ func _try_enable_blocker() -> void:
 			_pending_blocker_enable = true
 			_blocker_enabled = false
 			_blocker.collision_layer = 0
-			_blocker_shape.set_deferred("disabled", true)
+			_blocker_shape.disabled = true
 			return
 
 	_pending_blocker_enable = false
 	_blocker_enabled = true
 	_ensure_blocker_exception()
 	_sync_blocker()
+	_blocker_shape.disabled = false
 	_blocker.collision_layer = 1
-	_blocker_shape.set_deferred("disabled", false)
 	_sync_blocker()
+
+func _ensure_clear_start_with_blocker() -> void:
+	if _arrived or not is_inside_tree():
+		return
+	if _blocker == null or not is_instance_valid(_blocker) or not _blocker.is_inside_tree():
+		return
+
+	var p_boxes: Array[Dictionary] = _get_player_boxes()
+	if p_boxes.is_empty():
+		_try_enable_blocker()
+		return
+
+	var cur_pos: Vector3 = _get_world_pos()
+	var back_z: float = cur_pos.z
+	var ahead_z: float = cur_pos.z
+	for p_box: Dictionary in p_boxes:
+		var p_center: Vector3 = p_box["center"] as Vector3
+		var p_he: Vector3 = p_box["he"] as Vector3
+		var p_ax: Vector2 = p_box["ax"] as Vector2
+		var p_az: Vector2 = p_box["az"] as Vector2
+		var p_world_he_z: float = p_he.x * absf(p_ax.y) + p_he.z * absf(p_az.y)
+		var margin: float = HALF_LENGTH + p_world_he_z + 0.25
+		back_z = maxf(back_z, p_center.z + margin)
+		ahead_z = minf(ahead_z, p_center.z - margin)
+
+	var clear_pos := Vector3(cur_pos.x, START_POSITION.y, back_z)
+	if _max_player_penetration(clear_pos, 0.0, p_boxes) > -ENABLE_CLEARANCE_MARGIN:
+		clear_pos.z = ahead_z
+
+	_set_world_pos(clear_pos)
+	rotation = Vector3.ZERO
+	_pending_blocker_enable = true
+	_try_enable_blocker()
 
 func _sync_blocker() -> void:
 	if _blocker == null or not is_instance_valid(_blocker):
@@ -387,12 +423,16 @@ func _advance_deterministic(delta: float, effective_speed: float, dropoff: Vecto
 				else:
 					dir = Vector3(0.0, 0.0, -1.0)
 
-		var step: float = minf(remaining, dist) if _dodge_timer <= 0.0 else remaining
+		var step: float = minf(minf(remaining, dist), MAX_SUBSTEP_DIST) if _dodge_timer <= 0.0 else minf(remaining, MAX_SUBSTEP_DIST)
 		pos.x += dir.x * step
 		pos.z += dir.z * step
 		pos.y = START_POSITION.y
 		remaining -= step
 		rotation = Vector3.ZERO if _dodge_timer > 0.0 else Vector3(0.0, atan2(-dir.x, -dir.z), 0.0)
+
+		_set_world_pos(pos)
+		if _blocker_enabled:
+			_sync_blocker()
 
 		if _dodge_timer > 0.0:
 			_dodge_timer = maxf(0.0, _dodge_timer - (step / maxf(effective_speed, 0.001)))
