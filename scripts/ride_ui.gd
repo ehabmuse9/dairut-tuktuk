@@ -198,6 +198,13 @@ func _on_distance_updated(distance_meters: float) -> void:
 func _on_shift_time_updated(seconds_remaining: float) -> void:
 	_last_shift_seconds_remaining = maxf(0.0, seconds_remaining)
 	_update_hud_label()
+	if (
+		seconds_remaining <= 0.0
+		and _ride_manager != null
+		and _ride_manager.trip_phase == RideManager.Phase.RIDE_RESULT
+		and _replay_button != null
+	):
+		_apply_button_text(_replay_button, RESTART_SHIFT_BUTTON_TEXT)
 
 
 func _on_haggle_resolved(accepted: bool) -> void:
@@ -221,6 +228,11 @@ func _apply_phase(phase: RideManager.Phase) -> void:
 	var show_ride_result: bool = phase == RideManager.Phase.RIDE_RESULT
 	var show_shift_result: bool = phase == RideManager.Phase.SHIFT_RESULT
 	var show_result: bool = show_ride_result or show_shift_result
+	var ride_result_ends_shift: bool = (
+		show_ride_result
+		and _ride_manager != null
+		and _ride_manager.shift_remaining <= 0.0
+	)
 
 	if _offer_overlay != null:
 		_offer_overlay.visible = show_offer
@@ -240,7 +252,7 @@ func _apply_phase(phase: RideManager.Phase) -> void:
 		_haggle_button.set_enabled(haggle_available)
 	if _replay_button != null:
 		_replay_button.set_enabled(show_ride_result or show_shift_result)
-		if show_shift_result:
+		if show_shift_result or ride_result_ends_shift:
 			_apply_button_text(_replay_button, RESTART_SHIFT_BUTTON_TEXT)
 		else:
 			_apply_button_text(_replay_button, NEXT_RIDE_BUTTON_TEXT)

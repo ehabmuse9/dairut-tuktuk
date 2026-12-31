@@ -106,8 +106,6 @@ func _physics_process(delta: float) -> void:
 			shift_time_updated.emit(0.0)
 		if trip_phase == Phase.RIDE_ACTIVE:
 			_shift_expired_with_active_ride = true
-		elif trip_phase == Phase.RIDE_RESULT and _shift_expired_with_active_ride:
-			pass
 		else:
 			_end_shift()
 			return
@@ -291,6 +289,8 @@ func _complete_ride() -> void:
 	_reset_dropoff_stop_tracking()
 	_set_phase(Phase.RIDE_RESULT)
 	ride_completed.emit(fare_earned)
+	if _shift_expired_with_active_ride or shift_remaining <= 0.0:
+		_end_shift()
 
 
 func _end_shift() -> void:
