@@ -84,19 +84,42 @@ func _process(_delta: float) -> void:
 		tuktuk.steer_smoothed,
 	]
 
+func _create_multimesh_instance(
+	node_name: String,
+	mesh: Mesh,
+	transforms: Array[Transform3D],
+	shadow_mode: GeometryInstance3D.ShadowCastingSetting
+) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = transforms.size()
+	for i in transforms.size():
+		mm.set_instance_transform(i, transforms[i])
+
+	var inst := MultiMeshInstance3D.new()
+	inst.name = node_name
+	inst.multimesh = mm
+	inst.cast_shadow = shadow_mode
+	return inst
+
 ## Road markings, painted kerbs, ground verges, streetlamps, trees, and
 ## buildings are built from primitives here to keep the scene file readable.
 func _build_street_dressing() -> void:
-	_build_road_markings()
-	_build_painted_kerbs()
-	_build_ground_detail()
-	_build_roadside_props()
-	_build_buildings()
+	var dressing_root := Node3D.new()
+	dressing_root.name = "T05Dressing"
+	add_child(dressing_root)
 
-func _build_road_markings() -> void:
+	_build_road_markings(dressing_root)
+	_build_painted_kerbs(dressing_root)
+	_build_ground_detail(dressing_root)
+	_build_roadside_props(dressing_root)
+	_build_buildings(dressing_root)
+
+func _build_road_markings(parent: Node3D) -> void:
 	var dashes := Node3D.new()
 	dashes.name = "CenterDashes"
-	add_child(dashes)
+	parent.add_child(dashes)
 
 	var dash_mesh := BoxMesh.new()
 	dash_mesh.size = Vector3(0.15, 0.02, 3.0)
@@ -105,12 +128,21 @@ func _build_road_markings() -> void:
 	dash_material.roughness = 0.9
 	dash_mesh.material = dash_material
 
-	for i in dash_count:
-		var dash := MeshInstance3D.new()
-		dash.mesh = dash_mesh
-		dash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		dash.position = Vector3(0.0, 0.01, -5.0 - float(i) * dash_spacing)
-		dashes.add_child(dash)
+	var dash_transforms: Array[Transform3D] = []
+	dash_transforms.resize(maxi(dash_count, 0))
+	for i in maxi(dash_count, 0):
+		dash_transforms[i] = Transform3D(
+			Basis.IDENTITY,
+			Vector3(0.0, 0.01, -5.0 - float(i) * dash_spacing)
+		)
+	dashes.add_child(
+		_create_multimesh_instance(
+			"Dashes",
+			dash_mesh,
+			dash_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		)
+	)
 
 	var edge_mesh := BoxMesh.new()
 	edge_mesh.size = Vector3(0.14, 0.02, 400.0)
@@ -126,10 +158,10 @@ func _build_road_markings() -> void:
 		edge.position = Vector3(side * 4.22, 0.01, -190.0)
 		dashes.add_child(edge)
 
-func _build_painted_kerbs() -> void:
+func _build_painted_kerbs(parent: Node3D) -> void:
 	var kerbs := Node3D.new()
 	kerbs.name = "PaintedKerbs"
-	add_child(kerbs)
+	parent.add_child(kerbs)
 
 	var segment_spacing := 6.0
 	var count_per_side := 67
@@ -151,39 +183,41 @@ func _build_painted_kerbs() -> void:
 	cream_mesh.size = Vector3(0.42, 0.29, 2.8)
 	cream_mesh.material = cream_mat
 
-	var amber_mm := MultiMesh.new()
-	amber_mm.transform_format = MultiMesh.TRANSFORM_3D
-	amber_mm.mesh = amber_mesh
-	amber_mm.instance_count = total
-
-	var cream_mm := MultiMesh.new()
-	cream_mm.transform_format = MultiMesh.TRANSFORM_3D
-	cream_mm.mesh = cream_mesh
-	cream_mm.instance_count = total
+	var amber_transforms: Array[Transform3D] = []
+	var cream_transforms: Array[Transform3D] = []
+	amber_transforms.resize(total)
+	cream_transforms.resize(total)
 
 	var idx := 0
 	for side: float in [-1.0, 1.0]:
 		for i in count_per_side:
 			var z_base := 6.0 - float(i) * segment_spacing
-			amber_mm.set_instance_transform(
-				idx,
-				Transform3D(Basis.IDENTITY, Vector3(side * 4.75, 0.145, z_base))
+			amber_transforms[idx] = Transform3D(
+				Basis.IDENTITY,
+				Vector3(side * 4.75, 0.145, z_base)
 			)
-			cream_mm.set_instance_transform(
-				idx,
-				Transform3D(Basis.IDENTITY, Vector3(side * 4.75, 0.145, z_base - 3.0))
+			cream_transforms[idx] = Transform3D(
+				Basis.IDENTITY,
+				Vector3(side * 4.75, 0.145, z_base - 3.0)
 			)
 			idx += 1
 
-	var amber_inst := MultiMeshInstance3D.new()
-	amber_inst.multimesh = amber_mm
-	amber_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	kerbs.add_child(amber_inst)
-
-	var cream_inst := MultiMeshInstance3D.new()
-	cream_inst.multimesh = cream_mm
-	cream_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	kerbs.add_child(cream_inst)
+	kerbs.add_child(
+		_create_multimesh_instance(
+			"AmberKerbs",
+			amber_mesh,
+			amber_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		)
+	)
+	kerbs.add_child(
+		_create_multimesh_instance(
+			"CreamKerbs",
+			cream_mesh,
+			cream_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		)
+	)
 
 const SIDE_CORRIDOR_MIN_X := -38.0
 const SIDE_CORRIDOR_MAX_X := -7.0
@@ -198,10 +232,10 @@ func _intersects_side_corridor(pos: Vector3, half_extents: Vector3) -> bool:
 		and pos.z - half_extents.z <= SIDE_CORRIDOR_MAX_Z
 	)
 
-func _build_ground_detail() -> void:
+func _build_ground_detail(parent: Node3D) -> void:
 	var detail := Node3D.new()
 	detail.name = "GroundDetail"
-	add_child(detail)
+	parent.add_child(detail)
 
 	var verge_mat := StandardMaterial3D.new()
 	verge_mat.albedo_color = Color(0.36, 0.42, 0.24)
@@ -265,34 +299,27 @@ func _build_ground_detail() -> void:
 		if not _intersects_side_corridor(p_b, Vector3(sx_b * 0.5, 0.0, sz_b * 0.5)):
 			sand_transforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3(sx_b, 1.0, sz_b)), p_b))
 
-	var soil_mm := MultiMesh.new()
-	soil_mm.transform_format = MultiMesh.TRANSFORM_3D
-	soil_mm.mesh = soil_mesh
-	soil_mm.instance_count = soil_transforms.size()
-	for i in soil_transforms.size():
-		soil_mm.set_instance_transform(i, soil_transforms[i])
+	detail.add_child(
+		_create_multimesh_instance(
+			"SoilPatches",
+			soil_mesh,
+			soil_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		)
+	)
+	detail.add_child(
+		_create_multimesh_instance(
+			"SandPatches",
+			sand_mesh,
+			sand_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		)
+	)
 
-	var sand_mm := MultiMesh.new()
-	sand_mm.transform_format = MultiMesh.TRANSFORM_3D
-	sand_mm.mesh = sand_mesh
-	sand_mm.instance_count = sand_transforms.size()
-	for i in sand_transforms.size():
-		sand_mm.set_instance_transform(i, sand_transforms[i])
-
-	var soil_inst := MultiMeshInstance3D.new()
-	soil_inst.multimesh = soil_mm
-	soil_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	detail.add_child(soil_inst)
-
-	var sand_inst := MultiMeshInstance3D.new()
-	sand_inst.multimesh = sand_mm
-	sand_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	detail.add_child(sand_inst)
-
-func _build_roadside_props() -> void:
+func _build_roadside_props(parent: Node3D) -> void:
 	var props := Node3D.new()
 	props.name = "RoadsideProps"
-	add_child(props)
+	parent.add_child(props)
 
 	var pole_mat := StandardMaterial3D.new()
 	pole_mat.albedo_color = Color(0.22, 0.24, 0.27)
@@ -314,6 +341,10 @@ func _build_roadside_props() -> void:
 	head_mesh.size = Vector3(0.4, 0.12, 0.22)
 	head_mesh.material = lamp_mat
 
+	var pole_transforms: Array[Transform3D] = []
+	var arm_transforms: Array[Transform3D] = []
+	var head_transforms: Array[Transform3D] = []
+
 	var lamp_pairs := 16
 	for i in lamp_pairs:
 		var z_pos := -10.0 - float(i) * 24.0
@@ -322,21 +353,34 @@ func _build_roadside_props() -> void:
 			if _intersects_side_corridor(pole_pos, Vector3(0.07, 0.0, 0.07)):
 				continue
 
-			var pole := MeshInstance3D.new()
-			pole.mesh = pole_mesh
-			pole.position = pole_pos
-			props.add_child(pole)
+			pole_transforms.append(Transform3D(Basis.IDENTITY, pole_pos))
+			arm_transforms.append(Transform3D(Basis.IDENTITY, Vector3(side * 6.7, 4.75, z_pos)))
+			head_transforms.append(Transform3D(Basis.IDENTITY, Vector3(side * 6.22, 4.66, z_pos)))
 
-			var arm := MeshInstance3D.new()
-			arm.mesh = arm_mesh
-			arm.position = Vector3(side * 6.7, 4.75, z_pos)
-			props.add_child(arm)
-
-			var head := MeshInstance3D.new()
-			head.mesh = head_mesh
-			head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			head.position = Vector3(side * 6.22, 4.66, z_pos)
-			props.add_child(head)
+	props.add_child(
+		_create_multimesh_instance(
+			"LampPoles",
+			pole_mesh,
+			pole_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		)
+	)
+	props.add_child(
+		_create_multimesh_instance(
+			"LampArms",
+			arm_mesh,
+			arm_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		)
+	)
+	props.add_child(
+		_create_multimesh_instance(
+			"LampHeads",
+			head_mesh,
+			head_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		)
+	)
 
 	var trunk_mat := StandardMaterial3D.new()
 	trunk_mat.albedo_color = Color(0.36, 0.25, 0.16)
@@ -371,6 +415,10 @@ func _build_roadside_props() -> void:
 	canopy_mesh_b.rings = 4
 	canopy_mesh_b.material = canopy_mat_b
 
+	var trunk_transforms: Array[Transform3D] = []
+	var canopy_a_transforms: Array[Transform3D] = []
+	var canopy_b_transforms: Array[Transform3D] = []
+
 	var tree_pairs := 14
 	for i in tree_pairs:
 		var z_pos := -18.0 - float(i) * 26.0
@@ -380,22 +428,44 @@ func _build_roadside_props() -> void:
 			if _intersects_side_corridor(tree_pos, Vector3(1.45, 0.0, 1.45)):
 				continue
 
-			var trunk := MeshInstance3D.new()
-			trunk.mesh = trunk_mesh
-			trunk.position = tree_pos
-			props.add_child(trunk)
+			trunk_transforms.append(Transform3D(Basis.IDENTITY, tree_pos))
+			var canopy_xf := Transform3D(Basis.IDENTITY, Vector3(side * 9.8, 3.0, z_pos + offset_z))
+			if (i + int(side > 0.0)) % 2 == 0:
+				canopy_a_transforms.append(canopy_xf)
+			else:
+				canopy_b_transforms.append(canopy_xf)
 
-			var canopy := MeshInstance3D.new()
-			canopy.mesh = canopy_mesh_a if (i + int(side > 0.0)) % 2 == 0 else canopy_mesh_b
-			canopy.position = Vector3(side * 9.8, 3.0, z_pos + offset_z)
-			props.add_child(canopy)
+	props.add_child(
+		_create_multimesh_instance(
+			"TreeTrunks",
+			trunk_mesh,
+			trunk_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		)
+	)
+	props.add_child(
+		_create_multimesh_instance(
+			"TreeCanopiesA",
+			canopy_mesh_a,
+			canopy_a_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		)
+	)
+	props.add_child(
+		_create_multimesh_instance(
+			"TreeCanopiesB",
+			canopy_mesh_b,
+			canopy_b_transforms,
+			GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		)
+	)
 
-func _build_buildings() -> void:
+func _build_buildings(parent: Node3D) -> void:
 	var buildings := Node3D.new()
 	buildings.name = "Buildings"
-	add_child(buildings)
+	parent.add_child(buildings)
 
-	var palette := [
+	var palette: Array[Color] = [
 		Color(0.62, 0.56, 0.48),
 		Color(0.56, 0.46, 0.39),
 		Color(0.49, 0.52, 0.55),
@@ -403,22 +473,35 @@ func _build_buildings() -> void:
 		Color(0.52, 0.42, 0.36),
 	]
 
+	var palette_materials: Array[StandardMaterial3D] = []
+	for color: Color in palette:
+		var material := StandardMaterial3D.new()
+		material.albedo_color = color
+		material.roughness = 0.88
+		palette_materials.append(material)
+
+	var building_meshes: Dictionary = {}
+
 	for i in building_count:
 		for side: float in [-1.0, 1.0]:
 			var idx := i * 2 + (0 if side < 0.0 else 1)
-			var height := 6.0 + float(idx % 4) * 2.2
+			var height_idx := idx % 4
+			var height := 6.0 + float(height_idx) * 2.2
+			var color_idx := idx % palette_materials.size()
 			var z_offset := 0.0 if side < 0.0 else -10.0
 			var b_pos := Vector3(side * 16.5, height * 0.5, -22.0 - float(i) * building_spacing + z_offset)
 			if _intersects_side_corridor(b_pos, Vector3(4.0, 0.0, 7.5)):
 				continue
 
+			var mesh_key := height_idx * palette_materials.size() + color_idx
+			var box: BoxMesh = building_meshes.get(mesh_key) as BoxMesh
+			if box == null:
+				box = BoxMesh.new()
+				box.size = Vector3(8.0, height, 15.0)
+				box.material = palette_materials[color_idx]
+				building_meshes[mesh_key] = box
+
 			var body := MeshInstance3D.new()
-			var box := BoxMesh.new()
-			box.size = Vector3(8.0, height, 15.0)
-			var material := StandardMaterial3D.new()
-			material.albedo_color = palette[idx % palette.size()]
-			material.roughness = 0.88
-			box.material = material
 			body.mesh = box
 			body.position = b_pos
 			buildings.add_child(body)
