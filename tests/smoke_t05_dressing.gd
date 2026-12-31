@@ -42,6 +42,7 @@ func _run() -> void:
 	_test_part3_shops()
 	_test_part4_street_furniture()
 	await _test_part5_characters()
+	await _test_part6_kits()
 	_finish()
 
 func _find_by_name(root: Node, wanted: String) -> Node:
@@ -209,6 +210,41 @@ func _test_part5_characters() -> void:
 		if absf(p.x) < 5.5:
 			off_road = false
 	_assert(off_road, "every character stands off the road (nearest |x| = %.2f)" % worst_x)
+
+func _count_meshes_under(root: Node) -> int:
+	var n: int = 0
+	for child: Node in root.get_children():
+		if child is MeshInstance3D:
+			n += 1
+		n += _count_meshes_under(child)
+	return n
+
+func _test_part6_kits() -> void:
+	var kits: Node = _find_by_name(_scene, "TukTukKits")
+	var rigs: int = kits.get_child_count() if kits != null else 0
+	_assert(rigs == 2, "exactly 2 cosmetic tuk-tuk rigs (got %d)" % rigs)
+
+	var player_kit: Node = _find_by_name(_scene, "PlayerTukTukKit")
+	var rival_kit: Node = _find_by_name(_scene, "RivalTukTukKit")
+	_assert(player_kit != null and rival_kit != null, "both kits exist by name")
+	if player_kit != null:
+		var meshes: int = _count_meshes_under(player_kit)
+		_assert(meshes >= 8 and meshes <= 14, "player kit primitives 8-14 (got %d)" % meshes)
+	if rival_kit != null:
+		var meshes_r: int = _count_meshes_under(rival_kit)
+		_assert(meshes_r >= 8 and meshes_r <= 14, "rival kit primitives 8-14 (got %d)" % meshes_r)
+
+	# Follower error: after a couple of physics frames each rig sits on its body.
+	for _f: int in range(3):
+		await get_tree().physics_frame
+	var tuktuk: Node = _find_by_name(_scene, "Tuktuk")
+	var rival: Node = _find_by_name(_scene, "RivalTuktuk")
+	if player_kit != null and tuktuk != null:
+		var err_p: float = (player_kit as Node3D).global_position.distance_to((tuktuk as Node3D).global_position)
+		_assert(err_p < 0.01, "player kit follows its tuk-tuk (error %.4f m)" % err_p)
+	if rival_kit != null and rival != null:
+		var err_r: float = (rival_kit as Node3D).global_position.distance_to((rival as Node3D).global_position)
+		_assert(err_r < 0.01, "rival kit follows the rival (error %.4f m)" % err_r)
 
 func _assert(condition: bool, label: String) -> void:
 	if condition:

@@ -30,6 +30,7 @@ const PEDESTRIAN_COUNT := 14
 const SHOPKEEPER_COUNT := 8
 
 var _vc_matte_material: StandardMaterial3D
+var _iron_material: StandardMaterial3D
 
 # Preallocated character animation buffers (zero per-frame allocation).
 var _char_heads_mm: MultiMesh
@@ -45,6 +46,13 @@ var _char_sway_rad: PackedFloat32Array = PackedFloat32Array()
 var _char_freq_omega: PackedFloat32Array = PackedFloat32Array()
 var _char_anim_time := 0.0
 
+# Cosmetic tuk-tuk follower rigs (no physics bodies, read-only transform copies).
+var _player_kit: Node3D
+var _rival_kit: Node3D
+var _player_target: Node3D
+var _rival_target: Node3D
+var _dressing_root: Node3D
+
 func _ready() -> void:
 	_build_street_dressing()
 	if tuktuk == null:
@@ -53,26 +61,26 @@ func _ready() -> void:
 		ride_manager.modal_state_changed.connect(_on_modal_state_changed)
 
 func _physics_process(_delta: float) -> void:
-	if tuktuk == null:
-		return
+	if tuktuk != null:
+		if ride_manager != null and ride_manager.is_driving_blocked():
+			tuktuk.set_throttle(false)
+			tuktuk.set_brake(false)
+			tuktuk.set_steer(0.0)
+		else:
+			var throttle_held := throttle_button.is_held
+			var brake_held := brake_button.is_held
+			var steer := 0.0
+			if steer_left_button.is_held and not steer_right_button.is_held:
+				steer = -1.0
+			elif steer_right_button.is_held and not steer_left_button.is_held:
+				steer = 1.0
 
-	if ride_manager != null and ride_manager.is_driving_blocked():
-		tuktuk.set_throttle(false)
-		tuktuk.set_brake(false)
-		tuktuk.set_steer(0.0)
-		return
+			tuktuk.set_throttle(throttle_held)
+			tuktuk.set_brake(brake_held)
+			tuktuk.set_steer(steer)
 
-	var throttle_held := throttle_button.is_held
-	var brake_held := brake_button.is_held
-	var steer := 0.0
-	if steer_left_button.is_held and not steer_right_button.is_held:
-		steer = -1.0
-	elif steer_right_button.is_held and not steer_left_button.is_held:
-		steer = 1.0
-
-	tuktuk.set_throttle(throttle_held)
-	tuktuk.set_brake(brake_held)
-	tuktuk.set_steer(steer)
+	_sync_tuktuk_kits()
+	_sync_tuktuk_kits.call_deferred()
 
 func _on_modal_state_changed(_is_modal: bool) -> void:
 	_clear_driving_touches()
@@ -99,6 +107,8 @@ func _process(delta: float) -> void:
 	if _char_count > 0:
 		_update_characters(delta)
 
+	_sync_tuktuk_kits()
+
 	if tuktuk == null:
 		return
 	var kmh := roundi(absf(tuktuk.speed) * 3.6)
@@ -109,6 +119,47 @@ func _process(delta: float) -> void:
 		"ON" if brake_button.is_held else "OFF",
 		tuktuk.steer_smoothed,
 	]
+
+func _sync_tuktuk_kits() -> void:
+	if _player_kit != null:
+		if _player_target == null or not is_instance_valid(_player_target):
+			_player_target = _resolve_player_target()
+		if _player_target != null:
+			_player_kit.global_transform = _player_target.global_transform
+
+	if _rival_kit != null:
+		if _rival_target == null or not is_instance_valid(_rival_target):
+			_rival_target = _resolve_rival_target()
+		if _rival_target != null:
+			_rival_kit.global_transform = _rival_target.global_transform
+
+func _resolve_player_target() -> Node3D:
+	if tuktuk == null:
+		return null
+	var body := tuktuk.get_node_or_null("Body") as Node3D
+	if body != null:
+		return body
+	return tuktuk
+
+func _resolve_rival_target() -> Node3D:
+	for candidate_name in ["RivalTuktuk", "Rival", "RivalTukTuk", "RivalVehicle"]:
+		var node := get_node_or_null(candidate_name) as Node3D
+		if node != null and node != tuktuk:
+			return node
+
+	for child in find_children("*", "Node3D", true, false):
+		var n3d := child as Node3D
+		if n3d == null or n3d == tuktuk:
+			continue
+		if _dressing_root != null and (_dressing_root == n3d or _dressing_root.is_ancestor_of(n3d)):
+			continue
+		var script_res: Script = n3d.get_script() as Script
+		if script_res != null and script_res.resource_path.to_lower().contains("rival_tuktuk"):
+			return n3d
+		if n3d.name.to_lower().contains("rival") and n3d.get_parent() == self:
+			return n3d
+
+	return null
 
 func _update_characters(delta: float) -> void:
 	if _char_heads_mm == null or _char_torsos_mm == null or _char_legs_mm == null:
@@ -153,6 +204,14 @@ func _get_vc_matte_material() -> StandardMaterial3D:
 		_vc_matte_material.vertex_color_use_as_albedo = true
 		_vc_matte_material.roughness = 0.9
 	return _vc_matte_material
+
+func _get_iron_material() -> StandardMaterial3D:
+	if _iron_material == null:
+		_iron_material = StandardMaterial3D.new()
+		_iron_material.albedo_color = Color(0.14, 0.14, 0.14)
+		_iron_material.roughness = 0.55
+		_iron_material.metallic = 0.55
+	return _iron_material
 
 func _resolve_existing_font() -> Font:
 	for root_name in ["RideUI", "HUD"]:
@@ -213,11 +272,13 @@ func _create_multimesh_instance(
 	return inst
 
 ## Road markings, painted kerbs, ground verges, streetlamps, trees, utility
-## poles/wires, buildings, shopfronts, characters, and atmosphere are built here.
+## poles/wires, buildings, shopfronts, characters, tuk-tuk kits, and atmosphere
+## are built here.
 func _build_street_dressing() -> void:
 	var dressing_root := Node3D.new()
 	dressing_root.name = "T05Dressing"
 	add_child(dressing_root)
+	_dressing_root = dressing_root
 
 	_build_road_markings(dressing_root)
 	_build_kerbs_and_ground(dressing_root)
@@ -226,6 +287,7 @@ func _build_street_dressing() -> void:
 	_build_buildings(dressing_root)
 	_build_shops(dressing_root)
 	_build_characters(dressing_root)
+	_build_tuktuk_kits(dressing_root)
 	_build_atmosphere(dressing_root)
 
 func _build_road_markings(parent: Node3D) -> void:
@@ -653,10 +715,7 @@ func _build_buildings(parent: Node3D) -> void:
 	glass_mat.albedo_color = Color(0.10, 0.13, 0.16)
 	glass_mat.roughness = 0.22
 
-	var iron_mat := StandardMaterial3D.new()
-	iron_mat.albedo_color = Color(0.14, 0.14, 0.14)
-	iron_mat.roughness = 0.55
-	iron_mat.metallic = 0.55
+	var iron_mat := _get_iron_material()
 
 	var dish_mat := StandardMaterial3D.new()
 	dish_mat.albedo_color = Color(0.70, 0.71, 0.73)
@@ -1314,6 +1373,117 @@ func _build_characters(parent: Node3D) -> void:
 	_char_torsos_mm = torsos_inst.multimesh
 	_char_legs_mm = legs_inst.multimesh
 	_char_anim_time = 0.0
+
+func _build_tuktuk_kits(parent: Node3D) -> void:
+	var kits_root := Node3D.new()
+	kits_root.name = "TukTukKits"
+	parent.add_child(kits_root)
+
+	var iron_mat := _get_iron_material()
+
+	var canvas_mat := StandardMaterial3D.new()
+	canvas_mat.albedo_color = Color(0.14, 0.14, 0.16)
+	canvas_mat.roughness = 0.92
+
+	var player_panel_mat := StandardMaterial3D.new()
+	player_panel_mat.albedo_color = Color(0.88, 0.68, 0.10)
+	player_panel_mat.roughness = 0.45
+	player_panel_mat.metallic = 0.15
+
+	var rival_panel_mat := StandardMaterial3D.new()
+	rival_panel_mat.albedo_color = Color(0.12, 0.46, 0.56)
+	rival_panel_mat.roughness = 0.45
+	rival_panel_mat.metallic = 0.15
+
+	var canopy_mesh := BoxMesh.new()
+	canopy_mesh.size = Vector3(1.30, 0.12, 1.80)
+	canopy_mesh.material = canvas_mat
+
+	var player_panel_mesh := BoxMesh.new()
+	player_panel_mesh.size = Vector3(0.06, 0.80, 1.60)
+	player_panel_mesh.material = player_panel_mat
+
+	var rival_panel_mesh := BoxMesh.new()
+	rival_panel_mesh.size = Vector3(0.06, 0.80, 1.60)
+	rival_panel_mesh.material = rival_panel_mat
+
+	var post_mesh := BoxMesh.new()
+	post_mesh.size = Vector3(0.05, 0.90, 0.05)
+	post_mesh.material = iron_mat
+
+	var bench_mesh := BoxMesh.new()
+	bench_mesh.size = Vector3(1.10, 0.25, 0.45)
+	bench_mesh.material = canvas_mat
+
+	var backrest_mesh := BoxMesh.new()
+	backrest_mesh.size = Vector3(1.10, 0.55, 0.12)
+	backrest_mesh.material = canvas_mat
+
+	var bumper_mesh := BoxMesh.new()
+	bumper_mesh.size = Vector3(1.20, 0.12, 0.10)
+	bumper_mesh.material = iron_mat
+
+	_player_kit = _create_tuktuk_kit_rig(
+		"PlayerTukTukKit",
+		canopy_mesh,
+		player_panel_mesh,
+		post_mesh,
+		bench_mesh,
+		backrest_mesh,
+		bumper_mesh
+	)
+	_rival_kit = _create_tuktuk_kit_rig(
+		"RivalTukTukKit",
+		canopy_mesh,
+		rival_panel_mesh,
+		post_mesh,
+		bench_mesh,
+		backrest_mesh,
+		bumper_mesh
+	)
+	kits_root.add_child(_player_kit)
+	kits_root.add_child(_rival_kit)
+
+	_player_target = _resolve_player_target()
+	_rival_target = _resolve_rival_target()
+	_sync_tuktuk_kits()
+
+func _create_tuktuk_kit_rig(
+	rig_name: String,
+	canopy_mesh: Mesh,
+	panel_mesh: Mesh,
+	post_mesh: Mesh,
+	bench_mesh: Mesh,
+	backrest_mesh: Mesh,
+	bumper_mesh: Mesh
+) -> Node3D:
+	var rig := Node3D.new()
+	rig.name = rig_name
+	rig.top_level = true
+
+	# Exactly 10 cosmetic MeshInstance3D primitives per rig; canopy top = 1.91 m (< 2.0 m).
+	var parts: Array = [
+		["Canopy", canopy_mesh, Vector3(0.0, 1.85, 0.0), GeometryInstance3D.SHADOW_CASTING_SETTING_ON],
+		["SidePanelLeft", panel_mesh, Vector3(-0.70, 0.90, 0.0), GeometryInstance3D.SHADOW_CASTING_SETTING_ON],
+		["SidePanelRight", panel_mesh, Vector3(0.70, 0.90, 0.0), GeometryInstance3D.SHADOW_CASTING_SETTING_ON],
+		["PostFrontLeft", post_mesh, Vector3(-0.62, 1.38, -0.78), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+		["PostFrontRight", post_mesh, Vector3(0.62, 1.38, -0.78), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+		["PostRearLeft", post_mesh, Vector3(-0.62, 1.38, 0.78), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+		["PostRearRight", post_mesh, Vector3(0.62, 1.38, 0.78), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+		["RearBench", bench_mesh, Vector3(0.0, 0.65, 0.70), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+		["RearBackrest", backrest_mesh, Vector3(0.0, 0.98, 0.88), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+		["RearBumper", bumper_mesh, Vector3(0.0, 0.42, 0.96), GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+	]
+
+	for part in parts:
+		var inst := MeshInstance3D.new()
+		inst.name = part[0]
+		inst.mesh = part[1]
+		inst.position = part[2]
+		inst.cast_shadow = part[3]
+		rig.add_child(inst)
+
+	return rig
 
 func _build_atmosphere(parent: Node3D) -> void:
 	var env_node: WorldEnvironment = null
