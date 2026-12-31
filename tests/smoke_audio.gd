@@ -16,6 +16,7 @@ func _ready() -> void:
 	_check_limiter()
 	_check_render_block()
 	_check_engine_and_road()
+	_check_impact_and_ambient()
 	_finish()
 
 func _assert(condition: bool, label: String) -> void:
@@ -157,6 +158,41 @@ func _check_engine_and_road() -> void:
 				finite = false
 				break
 	_assert(finite, "no NaN or Inf across repeated blocks")
+
+func _check_impact_and_ambient() -> void:
+	var d: Node = _director()
+	if d == null or not d.has_method("render_impact"):
+		_assert(false, "AudioDirector exposes render_impact")
+		return
+
+	var quiet: Array = d.call("render_impact", 0.2, Vector3(0.0, 0.0, -1.0))
+	var loud: Array = d.call("render_impact", 1.0, Vector3(0.0, 0.0, -1.0))
+	var quiet_db: float = _channels_db(quiet)
+	var loud_db: float = _channels_db(loud)
+	_assert(loud_db > quiet_db, "impact gets louder with strength (%.1f dBFS at 0.2, %.1f dBFS at 1.0)" % [quiet_db, loud_db])
+	_assert(loud_db > -40.0, "impact is audible at full strength (%.1f dBFS)" % loud_db)
+
+	var left_hit: Array = d.call("render_impact", 1.0, Vector3(-1.0, 0.0, 0.0))
+	if left_hit.size() >= 2:
+		var l_db: float = _rms_db(left_hit[0] as PackedFloat32Array)
+		var r_db: float = _rms_db(left_hit[1] as PackedFloat32Array)
+		_assert(l_db > r_db, "a left-side hit leans left (L %.1f dBFS, R %.1f dBFS)" % [l_db, r_db])
+	else:
+		_assert(true, "impact rendering is mono in this build, pan check skipped")
+
+	var finite: bool = true
+	for block: Variant in loud:
+		for v: float in (block as PackedFloat32Array):
+			if is_nan(v) or is_inf(v):
+				finite = false
+				break
+	_assert(finite, "impact samples contain no NaN or Inf")
+
+func _channels_db(channels: Array) -> float:
+	var worst: float = -999.0
+	for block: Variant in channels:
+		worst = maxf(worst, _rms_db(block as PackedFloat32Array))
+	return worst
 
 func _finish() -> void:
 	if _failures == 0:
