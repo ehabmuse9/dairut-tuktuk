@@ -28,9 +28,14 @@ const SIDE_CORRIDOR_MIN_Z := -206.0
 const SIDE_CORRIDOR_MAX_Z := -104.0
 const PEDESTRIAN_COUNT := 14
 const SHOPKEEPER_COUNT := 8
+const FORK_VISIBILITY_END := 70.0
 
 var _vc_matte_material: StandardMaterial3D
 var _iron_material: StandardMaterial3D
+var _palette_materials: Array[StandardMaterial3D] = []
+var _sign_dark_material: StandardMaterial3D
+var _player_panel_material: StandardMaterial3D
+var _rival_panel_material: StandardMaterial3D
 
 # Preallocated character animation buffers (zero per-frame allocation).
 var _char_heads_mm: MultiMesh
@@ -272,8 +277,8 @@ func _create_multimesh_instance(
 	return inst
 
 ## Road markings, painted kerbs, ground verges, streetlamps, trees, utility
-## poles/wires, buildings, shopfronts, characters, tuk-tuk kits, and atmosphere
-## are built here.
+## poles/wires, buildings, shopfronts, characters, tuk-tuk kits, fork dressing,
+## and atmosphere are built here.
 func _build_street_dressing() -> void:
 	var dressing_root := Node3D.new()
 	dressing_root.name = "T05Dressing"
@@ -288,6 +293,7 @@ func _build_street_dressing() -> void:
 	_build_shops(dressing_root)
 	_build_characters(dressing_root)
 	_build_tuktuk_kits(dressing_root)
+	_build_fork_area(dressing_root)
 	_build_atmosphere(dressing_root)
 
 func _build_road_markings(parent: Node3D) -> void:
@@ -704,12 +710,12 @@ func _build_buildings(parent: Node3D) -> void:
 		Color(0.58, 0.32, 0.24), # faded brick
 		Color(0.52, 0.52, 0.50), # concrete grey
 	]
-	var palette_materials: Array[StandardMaterial3D] = []
+	_palette_materials.clear()
 	for color: Color in palette:
 		var material := StandardMaterial3D.new()
 		material.albedo_color = color
 		material.roughness = 0.88
-		palette_materials.append(material)
+		_palette_materials.append(material)
 
 	var glass_mat := StandardMaterial3D.new()
 	glass_mat.albedo_color = Color(0.10, 0.13, 0.16)
@@ -783,12 +789,12 @@ func _build_buildings(parent: Node3D) -> void:
 			b_idx += 1
 			continue
 
-		var mesh_key := height_idx * palette_materials.size() + color_idx
+		var mesh_key := height_idx * _palette_materials.size() + color_idx
 		var box: BoxMesh = building_meshes.get(mesh_key) as BoxMesh
 		if box == null:
 			box = BoxMesh.new()
 			box.size = Vector3(lot_depth_x, height, lot_width_z)
-			box.material = palette_materials[color_idx]
+			box.material = _palette_materials[color_idx]
 			building_meshes[mesh_key] = box
 
 		var body := MeshInstance3D.new()
@@ -1014,9 +1020,9 @@ func _build_shops(parent: Node3D) -> void:
 	sign_cream_mat.albedo_color = sign_cream_color
 	sign_cream_mat.roughness = 0.78
 
-	var sign_dark_mat := StandardMaterial3D.new()
-	sign_dark_mat.albedo_color = sign_dark_color
-	sign_dark_mat.roughness = 0.78
+	_sign_dark_material = StandardMaterial3D.new()
+	_sign_dark_material.albedo_color = sign_dark_color
+	_sign_dark_material.roughness = 0.78
 
 	var sign_cream_mesh := BoxMesh.new()
 	sign_cream_mesh.size = Vector3(0.08, 0.6, 3.6)
@@ -1024,7 +1030,7 @@ func _build_shops(parent: Node3D) -> void:
 
 	var sign_dark_mesh := BoxMesh.new()
 	sign_dark_mesh.size = Vector3(0.08, 0.6, 3.6)
-	sign_dark_mesh.material = sign_dark_mat
+	sign_dark_mesh.material = _sign_dark_material
 
 	var opening_color := Color(0.05, 0.04, 0.04)
 	var counter_colors: Array[Color] = [
@@ -1385,15 +1391,15 @@ func _build_tuktuk_kits(parent: Node3D) -> void:
 	canvas_mat.albedo_color = Color(0.14, 0.14, 0.16)
 	canvas_mat.roughness = 0.92
 
-	var player_panel_mat := StandardMaterial3D.new()
-	player_panel_mat.albedo_color = Color(0.88, 0.68, 0.10)
-	player_panel_mat.roughness = 0.45
-	player_panel_mat.metallic = 0.15
+	_player_panel_material = StandardMaterial3D.new()
+	_player_panel_material.albedo_color = Color(0.88, 0.68, 0.10)
+	_player_panel_material.roughness = 0.45
+	_player_panel_material.metallic = 0.15
 
-	var rival_panel_mat := StandardMaterial3D.new()
-	rival_panel_mat.albedo_color = Color(0.12, 0.46, 0.56)
-	rival_panel_mat.roughness = 0.45
-	rival_panel_mat.metallic = 0.15
+	_rival_panel_material = StandardMaterial3D.new()
+	_rival_panel_material.albedo_color = Color(0.12, 0.46, 0.56)
+	_rival_panel_material.roughness = 0.45
+	_rival_panel_material.metallic = 0.15
 
 	var canopy_mesh := BoxMesh.new()
 	canopy_mesh.size = Vector3(1.30, 0.12, 1.80)
@@ -1401,11 +1407,11 @@ func _build_tuktuk_kits(parent: Node3D) -> void:
 
 	var player_panel_mesh := BoxMesh.new()
 	player_panel_mesh.size = Vector3(0.06, 0.80, 1.60)
-	player_panel_mesh.material = player_panel_mat
+	player_panel_mesh.material = _player_panel_material
 
 	var rival_panel_mesh := BoxMesh.new()
 	rival_panel_mesh.size = Vector3(0.06, 0.80, 1.60)
-	rival_panel_mesh.material = rival_panel_mat
+	rival_panel_mesh.material = _rival_panel_material
 
 	var post_mesh := BoxMesh.new()
 	post_mesh.size = Vector3(0.05, 0.90, 0.05)
@@ -1484,6 +1490,102 @@ func _create_tuktuk_kit_rig(
 		rig.add_child(inst)
 
 	return rig
+
+func _build_fork_area(parent: Node3D) -> void:
+	var fork_root := Node3D.new()
+	fork_root.name = "ForkArea"
+	parent.add_child(fork_root)
+
+	# Four low buildings framing the fork outside the corridor (no pedestrians, no crossing wires).
+	var fork_buildings: Array = [
+		["ForkBuilding_0", Vector3(-26.0, 2.6, -97.0), Vector3(10.0, 5.2, 8.0), 0],
+		["ForkBuilding_1", Vector3(-37.5, 2.4, -97.0), Vector3(9.0, 4.8, 8.0), 2],
+		["ForkBuilding_2", Vector3(-26.0, 2.5, -213.0), Vector3(10.0, 5.0, 8.0), 1],
+		["ForkBuilding_3", Vector3(-37.5, 2.8, -213.0), Vector3(9.0, 5.6, 8.0), 3],
+	]
+	for b_def in fork_buildings:
+		var b_pos: Vector3 = b_def[1]
+		var b_size: Vector3 = b_def[2]
+		if _intersects_side_corridor(b_pos, b_size * 0.5):
+			continue
+		var mat_idx: int = b_def[3]
+		var b_mesh := BoxMesh.new()
+		b_mesh.size = b_size
+		b_mesh.material = _palette_materials[mat_idx % _palette_materials.size()]
+		var b_inst := MeshInstance3D.new()
+		b_inst.name = b_def[0]
+		b_inst.mesh = b_mesh
+		b_inst.position = b_pos
+		b_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		b_inst.visibility_range_end = FORK_VISIBILITY_END
+		fork_root.add_child(b_inst)
+
+	# Two primitive shopfronts facing the fork (no extra Label3D so total Label3D stays 10).
+	var opening_mesh := BoxMesh.new()
+	opening_mesh.size = Vector3(3.0, 2.2, 0.08)
+	opening_mesh.material = _sign_dark_material
+
+	var awning_mesh_a := BoxMesh.new()
+	awning_mesh_a.size = Vector3(3.6, 0.08, 1.2)
+	awning_mesh_a.material = _player_panel_material
+
+	var awning_mesh_b := BoxMesh.new()
+	awning_mesh_b.size = Vector3(3.6, 0.08, 1.2)
+	awning_mesh_b.material = _rival_panel_material
+
+	var counter_mesh_a := BoxMesh.new()
+	counter_mesh_a.size = Vector3(2.6, 0.85, 0.45)
+	counter_mesh_a.material = _palette_materials[2]
+
+	var counter_mesh_b := BoxMesh.new()
+	counter_mesh_b.size = Vector3(2.6, 0.85, 0.45)
+	counter_mesh_b.material = _palette_materials[3]
+
+	var fork_shops: Array = [
+		["ForkShop_0", -26.0, -101.0, -1.0, awning_mesh_a, counter_mesh_a],
+		["ForkShop_1", -26.0, -209.0, 1.0, awning_mesh_b, counter_mesh_b],
+	]
+	for s_def in fork_shops:
+		var shop_x: float = s_def[1]
+		var facade_z: float = s_def[2]
+		var out_dir: float = s_def[3]
+		var shop_root := Node3D.new()
+		shop_root.name = s_def[0]
+		shop_root.position = Vector3(shop_x, 0.0, facade_z)
+		fork_root.add_child(shop_root)
+
+		var shop_parts: Array = [
+			["Opening", opening_mesh, Vector3(0.0, 1.1, out_dir * 0.05), Vector3(1.5, 1.1, 0.04)],
+			["Awning", s_def[4], Vector3(0.0, 2.65, out_dir * 0.6), Vector3(1.8, 0.04, 0.6)],
+			["Counter", s_def[5], Vector3(0.0, 0.425, out_dir * 0.35), Vector3(1.3, 0.425, 0.225)],
+		]
+		for sp in shop_parts:
+			var local_pos: Vector3 = sp[2]
+			var world_pos := shop_root.position + local_pos
+			var half_ext: Vector3 = sp[3]
+			if _intersects_side_corridor(world_pos, half_ext):
+				continue
+			var part_inst := MeshInstance3D.new()
+			part_inst.name = sp[0]
+			part_inst.mesh = sp[1]
+			part_inst.position = local_pos
+			part_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			part_inst.visibility_range_end = FORK_VISIBILITY_END
+			shop_root.add_child(part_inst)
+
+	# One lone pole framing the fork entrance outside the corridor, with no crossing wires.
+	var fork_pole_pos := Vector3(-19.5, 3.5, -101.5)
+	if not _intersects_side_corridor(fork_pole_pos, Vector3(0.08, 0.0, 0.08)):
+		var fork_pole_mesh := BoxMesh.new()
+		fork_pole_mesh.size = Vector3(0.16, 7.0, 0.16)
+		fork_pole_mesh.material = _get_iron_material()
+		var fork_pole := MeshInstance3D.new()
+		fork_pole.name = "ForkPole"
+		fork_pole.mesh = fork_pole_mesh
+		fork_pole.position = fork_pole_pos
+		fork_pole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fork_pole.visibility_range_end = FORK_VISIBILITY_END
+		fork_root.add_child(fork_pole)
 
 func _build_atmosphere(parent: Node3D) -> void:
 	var env_node: WorldEnvironment = null

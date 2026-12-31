@@ -43,6 +43,7 @@ func _run() -> void:
 	_test_part4_street_furniture()
 	await _test_part5_characters()
 	await _test_part6_kits()
+	_test_part7_budget()
 	_finish()
 
 func _find_by_name(root: Node, wanted: String) -> Node:
@@ -245,6 +246,26 @@ func _test_part6_kits() -> void:
 	if rival_kit != null and rival != null:
 		var err_r: float = (rival_kit as Node3D).global_position.distance_to((rival as Node3D).global_position)
 		_assert(err_r < 0.01, "rival kit follows the rival (error %.4f m)" % err_r)
+
+func _count_type(root: Node, type_name: String) -> int:
+	var n: int = 0
+	for child: Node in root.get_children():
+		if child.is_class(type_name):
+			n += 1
+		n += _count_type(child, type_name)
+	return n
+
+func _test_part7_budget() -> void:
+	var dressing: Node = _find_by_name(_scene, "T05Dressing")
+	var mmi: int = _count_type(dressing, "MultiMeshInstance3D") if dressing != null else -1
+	var mi: int = _count_type(dressing, "MeshInstance3D") if dressing != null else -1
+	var seen: Dictionary = {}
+	if dressing != null:
+		_collect_materials(dressing, seen)
+	print("INFO: dressing MultiMeshInstance3D=%d MeshInstance3D=%d materials=%d" % [mmi, mi, seen.size()])
+	_assert(mmi <= 24, "dressing MultiMeshInstance3D %d is 24 or fewer" % mmi)
+	_assert(mi <= 90, "dressing MeshInstance3D %d is 90 or fewer" % mi)
+	_assert(seen.size() <= MAX_UNIQUE_MATERIALS, "dressing materials %d is %d or fewer" % [seen.size(), MAX_UNIQUE_MATERIALS])
 
 func _assert(condition: bool, label: String) -> void:
 	if condition:
