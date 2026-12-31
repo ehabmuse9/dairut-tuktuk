@@ -63,7 +63,10 @@ func _check_gantry(world: Node3D) -> void:
 	_report(gantry != null, "advance_gantry_exists", "found=%s" % str(gantry != null))
 	if gantry == null:
 		return
-	var expected_z: float = ForkGeometry.FORK_SPLIT_Z + ForkGeometry.ADVANCE_WARNING_DISTANCE
+	# Owner's number: the gantry stands 60 m before the split (z = -45.0), which is
+	# 4.3 s at the tuktuk's 14 m/s top speed. Literal on purpose: a test that reads
+	# the constant cannot catch the constant being shortened.
+	var expected_z: float = -45.0
 	var beam_z: float = _gantry_beam_z(gantry)
 	var dz: float = absf(beam_z - expected_z)
 	_report(
@@ -72,6 +75,14 @@ func _check_gantry(world: Node3D) -> void:
 		"gantry_z=%.2f expected_z=%.2f delta=%.2f m (tolerance %.1f)" % [
 			beam_z, expected_z, dz, GANTRY_TOLERANCE
 		]
+	)
+
+	var top_speed := 14.0
+	var warning_seconds: float = ForkGeometry.ADVANCE_WARNING_DISTANCE / top_speed
+	_report(
+		warning_seconds >= 4.2,
+		"warning_gives_4s_at_top_speed",
+		"%.2f s at %.1f m/s over %.1f m" % [warning_seconds, top_speed, ForkGeometry.ADVANCE_WARNING_DISTANCE]
 	)
 
 	var labels: String = _collect_label_text(gantry)

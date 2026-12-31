@@ -5,7 +5,7 @@ extends Node3D
 ## visually and physically splits WallLeft to open both 14 m junction mouths,
 ## departs the alternative route left at ~80 degrees (326 m) while the market
 ## route continues straight (190 m) to the same drop-off, adds early readable
-## gantry signage (~40 m before the split) and painted road arrows, and
+## gantry signage (~60 m before the split) and painted road arrows, and
 ## ensures GroundBody covers both corridors.
 
 const DIRECT_ROUTE: Array[Vector3] = [
@@ -43,9 +43,10 @@ const WALL_LEFT_X := -7.5
 const DEFAULT_WALL_INNER_X := -4.5
 const DEFAULT_WALL_OUTER_X := -10.5
 
-# Advance warning gantry sits 40 m before the fork at z = -105.0 (~5 s at 8 m/s).
+# Advance warning gantry sits 60 m before the fork at z = -105.0 (about 4.3 s
+# at the 14 m/s top speed, about 7.5 s at 8 m/s).
 const FORK_SPLIT_Z := -105.0
-const ADVANCE_WARNING_DISTANCE := 40.0
+const ADVANCE_WARNING_DISTANCE := 60.0
 const ADVANCE_GANTRY_Z := FORK_SPLIT_Z + ADVANCE_WARNING_DISTANCE
 
 const GROUND_REQ_MIN_X := -96.0
@@ -242,7 +243,7 @@ func _add_split_wall_visual(
 	mi.name = node_name
 	mi.mesh = mesh
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.global_position = world_center
+	mi.position = parent.to_local(world_center)
 	parent.add_child(mi)
 
 func _build_mouth_corner_markers(parent: Node3D, wall_y: float, height: float) -> void:
@@ -675,7 +676,7 @@ func _build_advance_gantry() -> void:
 	beam.position = Vector3(0.0, 6.1, gantry_z)
 	gantry.add_child(beam)
 
-	# Oversized unshaded panels positioned 40 m ahead of the split (bottom at y = 3.4 m).
+	# Oversized unshaded panels positioned 60 m ahead of the split (bottom at y = 3.4 m).
 	_add_gantry_sign_panel(
 		gantry,
 		"SideSignPanel",
@@ -882,9 +883,9 @@ func _build_road_arrows() -> void:
 	var straight_dir := Vector3(0.0, 0.0, -1.0)
 	var left_dir := (SIDE_ROUTE[1] - SIDE_ROUTE[0]).normalized()
 
-	# Early road arrows just beyond the 40 m advance gantry.
-	_add_painted_arrow_straight(arrows, "EarlyStraightArrow", Vector3(1.8, 0.018, -76.0), straight_dir, straight_mat, 1.0)
-	_add_painted_arrow_left_turn(arrows, "EarlyLeftArrow", Vector3(-1.8, 0.018, -76.0), left_mat, 1.0)
+	# Early road arrows just beyond the 60 m advance gantry (9 m past z = -45.0).
+	_add_painted_arrow_straight(arrows, "EarlyStraightArrow", Vector3(1.8, 0.018, -54.0), straight_dir, straight_mat, 1.0)
+	_add_painted_arrow_left_turn(arrows, "EarlyLeftArrow", Vector3(-1.8, 0.018, -54.0), left_mat, 1.0)
 
 	# Split-mouth road arrows: straight on market branch, left-turn into alternative mouth.
 	_add_painted_arrow_straight(arrows, "MouthStraightArrow", Vector3(1.8, 0.018, -104.0), straight_dir, straight_mat, 1.15)
