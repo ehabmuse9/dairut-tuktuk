@@ -93,8 +93,8 @@ path = pathlib.Path(sys.argv[1])
 tag, when = sys.argv[2], sys.argv[3]
 if len(tag) > 12:
     tag = tag[:7]
-stamp = 'A02-1 %s' % tag
-full = 'Tuktuk A02-1 | %s | %s' % (tag, when)
+stamp = 'A02-2 %s' % tag
+full = 'Tuktuk A02-2 | %s | %s' % (tag, when)
 # Top-right and short. The touch buttons own the bottom of a phone screen, the
 # speed readout owns the top centre and the game's own input readout owns the
 # top left, so the stamp takes the top-right corner, inside about 80px, and
