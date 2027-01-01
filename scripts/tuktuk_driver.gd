@@ -82,6 +82,19 @@ var _proxy_throttle_cut_timer: float = 0.0
 var _proxy_contact_latched := false
 var _proxy_clear_frames: int = 0
 
+## ---- Step 0 contact probe. Read-only instrumentation: it observes the frame
+## ---- and never changes speed, velocity or the contact response.
+const PROBE_FRAMES := 60            ## physics frames recorded after a proxy contact
+const PROBE_SHOWN := 8              ## rows shown in the on-screen readout
+var _probe_rows: Array = []
+var _probe_frames_left := 0
+var _probe_t := 0
+var _probe_hits := 0
+var _probe_label: Label = null
+var _probe_bg: ColorRect = null
+var _probe_rival: Node3D = null
+var _probe_rival_hist: Array[Vector3] = []
+
 func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
 	floor_snap_length = 0.1
@@ -90,6 +103,7 @@ func _ready() -> void:
 	_prev_speed = speed
 	_base_roll_rad = body.rotation.z
 	_base_pitch_rad = body.rotation.x
+	_build_probe_overlay()
 
 func set_throttle(held: bool) -> void:
 	_throttle = held
@@ -237,6 +251,7 @@ func _update_visuals(delta: float) -> void:
 
 func _apply_motion(delta: float) -> void:
 	# Root basis is yaw only, so the forward vector stays horizontal.
+	var probe_speed_in: float = speed
 	var forward := -global_transform.basis.z
 	var effective_speed: float = speed if _impact_speed_offset == 0.0 else speed + _impact_speed_offset
 	velocity.x = forward.x * effective_speed
@@ -257,6 +272,7 @@ func _apply_motion(delta: float) -> void:
 	var commanded := velocity
 	move_and_slide()
 	_respond_to_proxy_contact(forward, commanded)
+	_probe_frame(commanded, probe_speed_in)
 
 ## A genuine head-on hit on the rival's proxy pushes the player back, once per
 ## contact. Ordinary walls, glancing contact and a player who is already
@@ -373,3 +389,138 @@ func body_roll_degrees() -> float:
 ## Current pitch of the visual body, in degrees, for tests and HUD.
 func body_pitch_degrees() -> float:
 	return rad_to_deg(body.rotation.x)
+
+
+## ------------------------------------------------------------------ Step 0 probe
+## Records what the driver commands, what the body actually did, and where the
+## rival is, for the frames around a BlockerProxy contact. Nothing here writes
+## to speed, velocity or any contact state.
+func _probe_frame(commanded: Vector3, speed_in: float) -> void:
+	var contact := false
+	var normal := Vector3.ZERO
+	for i: int in get_slide_collision_count():
+		var col: KinematicCollision3D = get_slide_collision(i)
+		if col == null:
+			continue
+		for j: int in col.get_collision_count():
+			var other: Object = col.get_collider(j)
+			if other is Node and is_instance_valid(other) and (other as Node).name == "BlockerProxy":
+				contact = true
+				normal = col.get_normal(j)
+	if contact and _probe_frames_left <= 0:
+		_probe_rows.clear()
+		_probe_t = 0
+		_probe_hits += 1
+		if _probe_bg != null:
+			_probe_bg.visible = true
+		if _probe_label != null:
+			_probe_label.visible = true
+	if contact:
+		_probe_frames_left = PROBE_FRAMES
+	if _probe_frames_left <= 0:
+		return
+	var real := get_real_velocity()
+	var plat := get_platform_velocity()
+	_probe_rows.append({
+		"f": _probe_t,
+		"hit": contact,
+		"in": speed_in,
+		"out": speed,
+		"real": Vector2(real.x, real.z).length(),
+		"plat": Vector2(plat.x, plat.z).length(),
+		"riv": _probe_rival_speed(),
+		"n": normal,
+	})
+	_probe_t += 1
+	_probe_frames_left -= 1
+	var row: Dictionary = _probe_rows[-1]
+	print("[PROBE] hit%d f%02d in=%.2f out=%.2f real=%.2f plat=%.2f rival=%.2f n=(%.2f,%.2f,%.2f)" % [
+		_probe_hits, row.f, row["in"], row.out, row.real, row.plat, row.riv, row.n.x, row.n.y, row.n.z])
+	if _probe_frames_left == 0:
+		print("[PROBE] verdict %s" % _probe_verdict())
+	_refresh_probe_label()
+
+
+func _probe_rival_speed() -> float:
+	if _probe_rival == null or not is_instance_valid(_probe_rival):
+		var scene := get_tree().current_scene
+		_probe_rival = scene.find_child("RivalTuktuk", true, false) as Node3D if scene != null else null
+		_probe_rival_hist.clear()
+	if _probe_rival == null:
+		return 0.0
+	_probe_rival_hist.append(_probe_rival.global_position)
+	if _probe_rival_hist.size() > 8:
+		_probe_rival_hist.pop_front()
+	if _probe_rival_hist.size() < 2:
+		return 0.0
+	# The rival moves on its own schedule, so a single-frame delta reads 0 on
+	# alternate ticks; average across the window instead.
+	var first: Vector3 = _probe_rival_hist[0]
+	var last: Vector3 = _probe_rival_hist[-1]
+	var span: float = (1.0 / float(Engine.physics_ticks_per_second)) * float(_probe_rival_hist.size() - 1)
+	var v: float = Vector2(last.x - first.x, last.z - first.z).length() / span
+	if v > 30.0:
+		# A teleport in the test setup, not travel.
+		_probe_rival_hist.clear()
+		return 0.0
+	return v
+
+
+## Did he end up stopped, or carried along at the rival's speed?
+func _probe_verdict() -> String:
+	if _probe_rows.is_empty():
+		return "no data"
+	var last: Dictionary = _probe_rows[-1]
+	var real: float = last.real
+	var riv: float = last.riv
+	if real < 1.0:
+		return "STOPPED  real %.2f  rival %.2f" % [real, riv]
+	if riv > 1.0 and absf(real - riv) < 1.5:
+		return "AT RIVAL SPEED  real %.2f  rival %.2f" % [real, riv]
+	return "MOVING FREE  real %.2f  rival %.2f" % [real, riv]
+
+
+func _refresh_probe_label() -> void:
+	if _probe_label == null:
+		return
+	if _probe_rows.is_empty():
+		_probe_label.text = "PROBE waiting for a proxy hit"
+		return
+	var lines: Array = ["PROBE hit %d  f  in  out real plat riv" % _probe_hits]
+	var shown: Array = []
+	var n: int = _probe_rows.size()
+	if n <= PROBE_SHOWN:
+		shown = _probe_rows
+	else:
+		for i: int in PROBE_SHOWN:
+			shown.append(_probe_rows[i])
+		shown.append(_probe_rows[-1])
+	for row: Dictionary in shown:
+		lines.append("%s%02d %5.1f %5.1f %5.1f %4.1f %4.1f" % [
+			"*" if row.hit else " ", row.f, row["in"], row.out, row.real, row.plat, row.riv])
+	lines.append(_probe_verdict())
+	_probe_label.text = "\n".join(lines)
+
+
+func _build_probe_overlay() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var layer := CanvasLayer.new()
+	layer.name = "ContactProbeLayer"
+	layer.layer = 5
+	add_child(layer)
+	_probe_bg = ColorRect.new()
+	_probe_bg.color = Color(0.0, 0.0, 0.0, 0.62)
+	_probe_bg.position = Vector2(2.0, 54.0)
+	_probe_bg.size = Vector2(236.0, 112.0)
+	_probe_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_probe_bg.visible = false
+	layer.add_child(_probe_bg)
+	_probe_label = Label.new()
+	_probe_label.position = Vector2(5.0, 56.0)
+	_probe_label.add_theme_font_size_override("font_size", 8)
+	_probe_label.add_theme_color_override("font_color", Color(0.85, 1.0, 0.85))
+	_probe_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_probe_label.text = "PROBE waiting for a proxy hit"
+	_probe_label.visible = false
+	layer.add_child(_probe_label)
