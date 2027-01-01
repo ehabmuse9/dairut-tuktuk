@@ -75,9 +75,11 @@ func _physics_process(delta: float) -> void:
 	fov = _base_fov
 
 	# The kick reads the body's own reaction, not the rival's signal, so the
-	# camera and the vehicle move as one event.
+	# camera and the vehicle move as one event. The clock is the driver's, not
+	# an accumulator, so every accepted hit starts its own kick.
 	var reaction_strength: float = 0.0
 	var reaction_remaining: float = 0.0
+	var reaction_elapsed: float = 0.0
 	var reaction_push_dir := Vector3.ZERO
 	if _target.has_method("impact_reaction"):
 		var reaction_val: Variant = _target.call("impact_reaction")
@@ -85,15 +87,17 @@ func _physics_process(delta: float) -> void:
 			var reaction: Dictionary = reaction_val
 			reaction_strength = clampf(float(reaction.get("strength", 0.0)), 0.0, 1.0)
 			reaction_remaining = maxf(float(reaction.get("remaining", 0.0)), 0.0)
+			reaction_elapsed = clampf(float(reaction.get("elapsed", 0.0)), 0.0, JOLT_DURATION)
 			var push_val: Variant = reaction.get("push_dir", Vector3.ZERO)
 			if push_val is Vector3:
 				reaction_push_dir = push_val
 
 	if reaction_strength > 0.0 and reaction_remaining > 0.0:
-		if _jolt_strength <= 0.0 or reaction_strength > _jolt_strength:
+		var is_new_hit: bool = _jolt_strength <= 0.0 or reaction_elapsed < _jolt_time or reaction_strength > _jolt_strength
+		if is_new_hit:
 			_jolt_phase_offset = randf() * TAU
 		_jolt_strength = reaction_strength
-		_jolt_time = minf(_jolt_time + maxf(delta, 0.0), JOLT_DURATION)
+		_jolt_time = reaction_elapsed
 		var horiz_push := Vector3(reaction_push_dir.x, 0.0, reaction_push_dir.z)
 		if horiz_push.length_squared() > 0.000001:
 			_jolt_direction = -horiz_push.normalized()

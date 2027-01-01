@@ -47,6 +47,7 @@ const IMPACT_MAX_ROLL_DEG := 20.0       ## deg clamp on combined visual roll
 const IMPACT_SPEED_LOSS := 3.5           ## m/s taken off speed outright at full strength
 const IMPACT_RECOVERY_TIME := 0.60       ## s window over which that lost speed may be rebuilt
 const IMPACT_RECOIL_IMPULSE := 1.4       ## m/s horizontal push on the root body at full strength
+const IMPACT_MAX_SPEED_LOSS_FRACTION := 0.5  ## a hit never takes more than this share of the current speed
 
 @onready var body: Node3D = $Body
 @onready var front_wheel: Node3D = $Body/FrontWheel
@@ -71,6 +72,7 @@ var _impact_speed_offset: float = 0.0
 var _impact_push_dir := Vector3.ZERO
 var _impact_recovery_loss: float = 0.0
 var _impact_recovery_timer: float = 0.0
+var _impact_recovery_floor_speed: float = 0.0
 
 func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
@@ -112,12 +114,18 @@ func apply_impact(strength: float, approach_dir: Vector3) -> void:
 		_impact_strength = clamped
 		_impact_timer = IMPACT_DURATION
 		_impact_push_dir = -horiz_dir
-		# The crash costs real speed, not just a visual dip, and the throttle
-		# may only rebuild it across IMPACT_RECOVERY_TIME.
-		var speed_loss: float = IMPACT_SPEED_LOSS * clamped
-		if speed > 0.0:
-			speed = maxf(0.0, speed - speed_loss)
-		_impact_recovery_loss = speed_loss
+		# The crash costs real speed in either direction, but never so much that
+		# the player is left unable to steer away from it.
+		var raw_loss: float = IMPACT_SPEED_LOSS * clamped
+		var mag: float = absf(speed)
+		var speed_loss: float = minf(raw_loss, mag * IMPACT_MAX_SPEED_LOSS_FRACTION)
+		var post_speed_mag: float = maxf(0.0, mag - speed_loss)
+		if mag > 0.0:
+			speed = signf(speed) * post_speed_mag
+		var current_deficit: float = _impact_recovery_deficit()
+		var new_deficit: float = maxf(current_deficit, speed_loss)
+		_impact_recovery_loss = new_deficit
+		_impact_recovery_floor_speed = minf(post_speed_mag, maxf(0.0, max_speed - new_deficit))
 		_impact_recovery_timer = IMPACT_RECOVERY_TIME
 
 
@@ -156,15 +164,13 @@ func _update_speed(delta: float) -> void:
 		_brake_hold = 0.0
 
 	speed = clampf(speed, -max_reverse_speed, max_speed)
-
-	# Latched penalty: while the recovery window runs, the throttle cannot push
-	# past the speed the crash left behind, and that ceiling climbs back to
-	# max_speed linearly until the window closes.
-	var deficit: float = _impact_recovery_deficit()
-	if deficit > 0.0 and speed > 0.0:
-		var allowed_max_speed: float = maxf(0.0, max_speed - deficit)
-		if speed > allowed_max_speed:
-			speed = allowed_max_speed
+	# The latch: the ceiling climbs from the speed the crash left behind to
+	# max_speed across the recovery window, so the throttle cannot rebuild the
+	# lost speed in a frame. At full strength from 14 m/s the vehicle is still
+	# below 14 m/s at 0.3 s and only reaches it when the window closes.
+	var ceiling: float = _impact_recovery_ceiling()
+	if _impact_recovery_timer > 0.0 and speed > ceiling:
+		speed = ceiling
 
 	if _impact_timer > 0.0 and speed > 0.0:
 		var knockback: float = IMPACT_KNOCKBACK_SPEED * _impact_envelope()
@@ -246,11 +252,23 @@ func _impact_recovery_deficit() -> float:
 	var ramp: float = clampf(_impact_recovery_timer / IMPACT_RECOVERY_TIME, 0.0, 1.0)
 	return _impact_recovery_loss * ramp
 
+## The speed the latch currently allows: from the post-crash speed at the moment
+## of impact back up to max_speed when the recovery window closes.
+func _impact_recovery_ceiling() -> float:
+	if _impact_recovery_timer <= 0.0 or IMPACT_RECOVERY_TIME <= 0.0:
+		return max_speed
+	var progress: float = clampf(1.0 - (_impact_recovery_timer / IMPACT_RECOVERY_TIME), 0.0, 1.0)
+	return lerpf(_impact_recovery_floor_speed, max_speed, progress)
+
 ## What the player is currently feeling from a hit, for the chase camera.
 func impact_reaction() -> Dictionary:
+	var active: bool = _impact_timer > 0.0 and _impact_strength > 0.0
+	var remaining: float = maxf(_impact_timer, 0.0) if active else 0.0
+	var elapsed: float = clampf(IMPACT_DURATION - remaining, 0.0, IMPACT_DURATION) if active else 0.0
 	return {
-		"strength": _impact_strength if _impact_timer > 0.0 else 0.0,
-		"remaining": maxf(_impact_timer, 0.0),
+		"strength": _impact_strength if active else 0.0,
+		"remaining": remaining,
+		"elapsed": elapsed,
 		"push_dir": _impact_push_dir,
 	}
 
@@ -266,6 +284,7 @@ func _advance_impact(delta: float) -> void:
 		_impact_recovery_timer = maxf(0.0, _impact_recovery_timer - step)
 		if _impact_recovery_timer == 0.0:
 			_impact_recovery_loss = 0.0
+			_impact_recovery_floor_speed = 0.0
 
 
 ## Current roll of the visual body, in degrees, for tests and HUD.
