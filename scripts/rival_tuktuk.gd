@@ -548,6 +548,8 @@ func _evaluate_player_impact(
 
 	impact_occurred.emit(strength, to_rival_dir)
 
+
+
 func _advance_deterministic(delta: float, effective_speed: float, dropoff: Vector3) -> void:
 	var remaining: float = effective_speed * delta
 	var pos: Vector3 = _get_world_pos()
@@ -655,7 +657,16 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 	var expected_step: float = effective_speed * delta
 	var keep_zero_rot: bool = false
 
-	if player_pushing_head_on:
+	if _dodge_timer > 0.0 and not p_box.is_empty():
+		var p_center: Vector3 = p_box["center"] as Vector3
+		var x_cleared: bool = absf(pos.x - p_center.x) >= (COLLIDER_SIZE.x + 0.55)
+		var z_cleared: bool = pos.z <= p_center.z - COLLIDER_SIZE.z
+		if x_cleared or z_cleared:
+			_dodge_timer = 0.0
+			_dodge_stall_timer = 0.0
+			_dodge_retreating = false
+
+	if player_pushing_head_on and _dodge_timer <= 0.0:
 		velocity = Vector3.ZERO
 		if _is_pose_safe(pos, rotation.y, pos, 0.0, p_boxes):
 			rotation = Vector3.ZERO
@@ -842,6 +853,9 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 	_advance_waypoint_if_reached(new_pos)
 	if _horizontal_distance(new_pos, dropoff) <= ARRIVAL_RADIUS:
 		_complete_arrival()
+
+
+
 
 func _is_player_pushing_head_on(
 	rival_pos: Vector3,
