@@ -56,6 +56,10 @@ var _dist_at: float = 0.0
 
 # after
 var _root_motion_after: float = 0.0
+var _pos_at_contact: Vector3 = Vector3.ZERO
+var _away_30: float = 0.0
+var _wall_clear_frame: int = -1
+var _rival_travel_after: float = 0.0
 var _min_dist_hold: float = 999.0
 var _max_dist_hold: float = 0.0
 var _max_reaction: float = 0.0
@@ -66,6 +70,8 @@ var _min_speed_after: float = 0.0
 var _max_dist_after: float = 0.0
 
 var _scenario: int = 1
+var _min_speed_seen: float = 99.0
+var _wall_frames: int = 0
 var _passed: int = 0
 var _failures: int = 0
 
@@ -99,8 +105,13 @@ func _start_scenario(n: int) -> void:
 	_approach_motion = 0.0
 	_approach_frames = 0
 	_root_motion_after = 0.0
+	_away_30 = 0.0
+	_wall_clear_frame = -1
+	_rival_travel_after = 0.0
 	_min_dist_hold = 999.0
 	_max_dist_hold = 0.0
+	_min_speed_seen = 99.0
+	_wall_frames = 0
 	_max_reaction = 0.0
 	_min_speed_after = 0.0
 	_max_dist_after = 0.0
@@ -112,11 +123,16 @@ func _start_scenario(n: int) -> void:
 	if brake != null:
 		brake.is_held = false
 	print("")
-	print("=========== SCENARIO %d: %s ===========" % [n, "rear-end catch-up" if n == 1 else "head-on"])
+	var names := {1: "rear-end catch-up", 2: "head-on", 3: "ordinary side wall", 4: "contact while reversing"}
+	print("=========== SCENARIO %d: %s ===========" % [n, names.get(n, "?")])
 	if n == 1:
 		_setup_rear_end()
-	else:
+	elif n == 2:
 		_setup_head_on()
+	elif n == 3:
+		_setup_wall()
+	else:
+		_setup_reversing()
 
 func _setup_rear_end() -> void:
 	rival.start_race()
@@ -156,15 +172,58 @@ func _on_impact(strength: float, _dir: Vector3) -> void:
 	_impact_frames.append(_frame)
 	print("EVENT: impact_occurred #%d at frame %d, strength %.3f" % [_impacts, _frame, strength])
 
+func _setup_wall() -> void:
+	# Drive into the level's side wall, which is not the proxy: this must never bounce.
+	rival.start_race()
+	tuktuk.global_position = Vector3(-2.6, 0.0, -100.0)
+	tuktuk.speed = 0.0
+	tuktuk.velocity = Vector3.ZERO
+	tuktuk.heading = PI * 0.5
+	tuktuk.rotation.y = PI * 0.5
+	_prev_player = tuktuk.global_position
+	_prev_rival = rival.global_position
+	if throttle != null:
+		throttle.is_held = true
+	print("SETUP: player at %s driving at the side wall" % tuktuk.global_position)
+
+func _setup_reversing() -> void:
+	# Player ahead of the rival, reversing back into the proxy. A reversing player
+	# must never be flipped into forward motion by contact.
+	rival.start_race()
+	rival.global_position = RivalTuktuk.START_POSITION
+	tuktuk.global_position = RivalTuktuk.START_POSITION + Vector3(0.0, 0.0, -3.6)
+	tuktuk.speed = 0.0
+	tuktuk.velocity = Vector3.ZERO
+	tuktuk.heading = 0.0
+	tuktuk.rotation.y = 0.0
+	_prev_player = tuktuk.global_position
+	_prev_rival = rival.global_position
+	if brake != null:
+		brake.is_held = true
+	print("SETUP: player at %s reversing into the rival" % tuktuk.global_position)
+
 func _physics_process(delta: float) -> void:
 	if tuktuk == null:
 		return
 	_frame += 1
+	_min_speed_seen = minf(_min_speed_seen, tuktuk.speed)
+	if tuktuk.is_on_wall():
+		_wall_frames += 1
 	var ppos: Vector3 = tuktuk.global_position
 	var rpos: Vector3 = rival.global_position
 	var moved: Vector3 = ppos - _prev_player
 	var rival_moved: Vector3 = rpos - _prev_rival
 	var dist: float = Vector2(ppos.x - rpos.x, ppos.z - rpos.z).length()
+
+	if _scenario >= 3:
+		# gate scenarios: run a fixed window and judge by what the speed did
+		_trace_line(moved, rival_moved, dist, "GATE")
+		if _frame >= 150:
+			_finish_gate()
+			return
+		_prev_player = ppos
+		_prev_rival = rpos
+		return
 
 	if _phase == 0:
 		if not _contact:
@@ -183,6 +242,11 @@ func _physics_process(delta: float) -> void:
 		_root_motion_after += moved.length()
 		_min_dist_hold = minf(_min_dist_hold, dist)
 		_max_dist_hold = maxf(_max_dist_hold, dist)
+		_rival_travel_after += rival_moved.length()
+		if _frame - _contact_frame == 30:
+			_away_30 = (tuktuk.global_position - _pos_at_contact).dot(_normal_at)
+		if _wall_clear_frame < 0 and not tuktuk.is_on_wall():
+			_wall_clear_frame = _frame - _contact_frame
 		_max_reaction = maxf(_max_reaction, float(tuktuk.impact_reaction().get("strength", 0.0)))
 		if _frame - _contact_frame <= 12 or _hold_frames % 20 == 0:
 			_trace_line(moved, rival_moved, dist, "HOLD")
@@ -245,6 +309,7 @@ func _probe_contact(moved: Vector3, rival_moved: Vector3, dist: float, delta: fl
 	_armed_at = rival.get("_impact_armed")
 	_cooldown_at = rival.get("_impact_cooldown_timer")
 	_dist_at = dist
+	_pos_at_contact = tuktuk.global_position
 	var to_rival: Vector3 = Vector3(rival.global_position.x - tuktuk.global_position.x, 0.0, rival.global_position.z - tuktuk.global_position.z)
 	if to_rival.length_squared() > 0.000001:
 		var n: Vector3 = to_rival.normalized()
@@ -278,6 +343,27 @@ func _check(ok: bool, label: String, detail: String) -> void:
 		_failures += 1
 		printerr("FAIL: %s (%s)" % [label, detail])
 
+func _finish_gate() -> void:
+	_phase = 3
+	if _scenario == 3:
+		_check(_wall_frames > 10, "the player really was pressed against the wall", "%d frames on a wall" % _wall_frames)
+		_check(_min_speed_seen > -0.01, "an ordinary wall never bounces the player", "lowest speed %.2f m/s over 150 frames" % _min_speed_seen)
+	else:
+		_check(_min_speed_seen <= 0.0, "the player really was reversing", "lowest speed %.2f m/s" % _min_speed_seen)
+		_check(_min_speed_seen > -4.01, "contact never flipped a reversing player forward", "highest low speed %.2f m/s, clamp is -4.0" % _min_speed_seen)
+		if throttle != null:
+			throttle.is_held = false
+		if brake != null:
+			brake.is_held = false
+	if _scenario == 3:
+		_start_scenario(4)
+		return
+	if _failures == 0:
+		print("PASS: smoke_real_contact (%d checks, 0 failures)" % _passed)
+	else:
+		printerr("FAIL: smoke_real_contact (%d checks, %d failures)" % [_passed, _failures])
+	get_tree().quit(0 if _failures == 0 else 1)
+
 func _finish() -> void:
 	_phase = 3
 	print("---- acceptance ----")
@@ -289,16 +375,19 @@ func _finish() -> void:
 	_check(_max_reaction > 0.0 or _reaction_at > 0.0, "non-zero impact_reaction", "peak %.3f" % _max_reaction)
 	_check(_root_motion_after > 0.01, "the root body really moved after contact", "%.3f m over %d frames" % [_root_motion_after, HOLD_FRAMES])
 	_check(_escaped, "the player could back away or reverse", _escape_reason)
+	_check(_away_30 >= 0.6, "the root moved away along the contact normal within 30 frames", "%.2f m along %s" % [_away_30, _normal_at])
+	_check(_wall_clear_frame >= 0, "is_on_wall cleared after the bounce", "at frame +%d" % _wall_clear_frame)
+	_check(_rival_travel_after > 1.0, "the rival resumed movement", "%.2f m during the hold" % _rival_travel_after)
 	_check(_impacts_while_held <= 1, "no unbounded repeat while held", "%d impacts during %d frames of sustained contact" % [_impacts_while_held, HOLD_FRAMES])
 	print("while held: distance to the rival stayed between %.2f and %.2f m, speed scalar reached %.2f m/s" % [_min_dist_hold, _max_dist_hold, _speed_at])
 	print("---- summary ----")
 	print("impacts total=%d frames=%s" % [_impacts, str(_impact_frames)])
-	if _scenario == 1:
+	if _scenario < 4:
 		if throttle != null:
 			throttle.is_held = false
 		if brake != null:
 			brake.is_held = false
-		_start_scenario(2)
+		_start_scenario(_scenario + 1)
 		return
 	if _failures == 0:
 		print("PASS: smoke_real_contact (%d checks, 0 failures)" % _passed)

@@ -48,6 +48,10 @@ const IMPACT_SPEED_LOSS := 3.5           ## m/s taken off speed outright at full
 const IMPACT_RECOVERY_TIME := 0.60       ## s window over which that lost speed may be rebuilt
 const IMPACT_RECOIL_IMPULSE := 1.4       ## m/s horizontal push on the root body at full strength
 const IMPACT_MAX_SPEED_LOSS_FRACTION := 0.5  ## a hit never takes more than this share of the current speed
+const PROXY_BOUNCE_SPEED := 4.0                 ## m/s reverse bounce on a genuine head-on proxy hit
+const PROXY_THROTTLE_CUT_TIME := 0.25           ## s the throttle is ignored so the bounce survives
+const PROXY_BOUNCE_MIN_CLOSING := 2.0           ## m/s of motion into the surface before a bounce is justified
+const PROXY_BOUNCE_MIN_COS_ANGLE := 0.70710678  ## cos(45 deg): how far off head-on still counts as longitudinal
 
 @onready var body: Node3D = $Body
 @onready var front_wheel: Node3D = $Body/FrontWheel
@@ -73,6 +77,8 @@ var _impact_push_dir := Vector3.ZERO
 var _impact_recovery_loss: float = 0.0
 var _impact_recovery_timer: float = 0.0
 var _impact_recovery_floor_speed: float = 0.0
+var _proxy_throttle_cut_timer: float = 0.0
+var _proxy_contact_latched := false
 
 func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
@@ -146,8 +152,11 @@ func _update_speed(delta: float) -> void:
 	var speed_ratio := clampf(absf(speed) / max_speed, 0.0, 1.0)
 
 	if _throttle and not _brake:
-		var accel := lerpf(accel_base, accel_top, speed_ratio)
-		speed += accel * delta
+		# The throttle is ignored during the cut, so a bounce cannot be eaten on
+		# the frame it is applied or on the ones right after it.
+		if _proxy_throttle_cut_timer <= 0.0:
+			var accel := lerpf(accel_base, accel_top, speed_ratio)
+			speed += accel * delta
 		_brake_hold = 0.0
 	elif _brake:
 		if speed > 0.0:
@@ -235,7 +244,62 @@ func _apply_motion(delta: float) -> void:
 		velocity.y = -0.5
 	else:
 		velocity.y -= _gravity * delta
+
+	# move_and_slide() overwrites velocity with the slide result, so the speed we
+	# were actually commanding has to be captured before the call.
+	var commanded := velocity
 	move_and_slide()
+	_respond_to_proxy_contact(forward, commanded)
+
+## A genuine head-on hit on the rival's proxy pushes the player back, once per
+## contact. Ordinary walls, glancing contact and a player who is already
+## reversing never trigger it.
+func _respond_to_proxy_contact(forward: Vector3, commanded: Vector3) -> void:
+	var hit_proxy := false
+	for i: int in get_slide_collision_count():
+		var col: KinematicCollision3D = tuktuk_slide(i)
+		if col == null:
+			continue
+		var other: Object = col.get_collider()
+		if not (other is StaticBody3D) or not is_instance_valid(other):
+			continue
+		if (other as Node).name != "BlockerProxy":
+			continue   # gate 1: level geometry never bounces the player
+		hit_proxy = true
+		var n: Vector3 = col.get_normal()
+		n.y = 0.0
+		if n.length_squared() < 0.000001:
+			continue
+		n = n.normalized()
+		var into_surface: Vector3 = -n
+		var flat_cmd := Vector3(commanded.x, 0.0, commanded.z)
+		var cmd_speed: float = flat_cmd.length()
+		if cmd_speed <= 0.000001:
+			continue
+		var closing: float = flat_cmd.dot(into_surface)
+		var cos_angle: float = closing / cmd_speed
+		# gate 5: at most one bounce per continuous contact
+		# gate 4: only a player who is actually going forward
+		# gate 3: there has to be real motion into the surface
+		# gate 2: the contact has to be roughly head-on, not a scrape
+		if _proxy_contact_latched or speed <= 0.0:
+			continue
+		if closing < PROXY_BOUNCE_MIN_CLOSING or cos_angle < PROXY_BOUNCE_MIN_COS_ANGLE:
+			continue
+		_proxy_contact_latched = true
+		_proxy_throttle_cut_timer = PROXY_THROTTLE_CUT_TIME
+		# gate 6: the bounce is the player's own speed, inside the existing
+		# reverse clamp, so it survives the next frame's velocity rebuild.
+		speed = -minf(PROXY_BOUNCE_SPEED, max_reverse_speed)
+		velocity.x = forward.x * speed
+		velocity.z = forward.z * speed
+		break
+	if not hit_proxy:
+		# clear of the proxy: a later hit may bounce again
+		_proxy_contact_latched = false
+
+func tuktuk_slide(i: int) -> KinematicCollision3D:
+	return get_slide_collision(i)
 
 
 func _impact_envelope() -> float:
@@ -285,6 +349,7 @@ func _advance_impact(delta: float) -> void:
 		if _impact_recovery_timer == 0.0:
 			_impact_recovery_loss = 0.0
 			_impact_recovery_floor_speed = 0.0
+	_proxy_throttle_cut_timer = maxf(0.0, _proxy_throttle_cut_timer - step)
 
 
 ## Current roll of the visual body, in degrees, for tests and HUD.
