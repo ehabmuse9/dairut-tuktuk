@@ -95,10 +95,11 @@ if len(tag) > 12:
     tag = tag[:7]
 stamp = 'A02-1 %s' % tag
 full = 'Tuktuk A02-1 | %s | %s' % (tag, when)
-# Top-left and short. The touch buttons own the bottom of a phone screen and the
-# speed readout owns the top centre, so the stamp stays inside the first ~100px
-# of the top-left corner and carries the full text in its tooltip and the title.
-div = ('<div id="build-stamp" title="%s" style="position:fixed;top:4px;left:4px;'
+# Top-right and short. The touch buttons own the bottom of a phone screen, the
+# speed readout owns the top centre and the game's own input readout owns the
+# top left, so the stamp takes the top-right corner, inside about 80px, and
+# carries the full text in its tooltip and the page title.
+div = ('<div id="build-stamp" title="%s" style="position:fixed;top:4px;right:4px;'
        'z-index:99999;font:9px/1.3 ui-monospace,monospace;color:#fff;'
        'background:rgba(0,0,0,.55);padding:1px 4px;border-radius:3px;'
        'pointer-events:none;user-select:text;white-space:nowrap">%s</div>'
