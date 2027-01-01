@@ -93,10 +93,14 @@ path = pathlib.Path(sys.argv[1])
 tag, when = sys.argv[2], sys.argv[3]
 if len(tag) > 12:
     tag = tag[:7]
-stamp = 'Tuktuk A02-1 - build %s - %s' % (tag, when)
-div = ('<div id="build-stamp" style="position:fixed;left:8px;bottom:6px;z-index:99999;'
-       'font:12px/1.5 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.6);'
-       'padding:3px 7px;border-radius:4px;pointer-events:none;user-select:text">%s</div>'
+stamp = 'Tuktuk A02-1 | %s | %s' % (tag, when)
+# Top-left, small, and never over a control: the touch buttons own the bottom of
+# the screen on a phone, and the speed readout owns the top centre.
+div = ('<div id="build-stamp" style="position:fixed;top:4px;left:4px;z-index:99999;'
+       'max-width:46vw;font:10px/1.35 ui-monospace,monospace;color:#fff;'
+       'background:rgba(0,0,0,.55);padding:2px 5px;border-radius:3px;'
+       'pointer-events:none;user-select:text;white-space:nowrap;overflow:hidden;'
+       'text-overflow:ellipsis">%s</div>'
        % html.escape(stamp))
 text = path.read_text(encoding="utf-8")
 if 'id="build-stamp"' in text:
