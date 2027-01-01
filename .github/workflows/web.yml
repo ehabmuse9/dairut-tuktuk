@@ -32,7 +32,6 @@ jobs:
       - name: Export, stamp and verify the web build
         env:
           BUILD_TAG: ${{ github.sha }}
-          BUILD_TIME: ${{ github.event.repository.updated_at }}
         run: bash scripts/ci_build_web.sh
 
       - name: Upload the page
