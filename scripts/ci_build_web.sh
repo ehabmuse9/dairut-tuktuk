@@ -93,15 +93,16 @@ path = pathlib.Path(sys.argv[1])
 tag, when = sys.argv[2], sys.argv[3]
 if len(tag) > 12:
     tag = tag[:7]
-stamp = 'Tuktuk A02-1 | %s | %s' % (tag, when)
-# Top-left, small, and never over a control: the touch buttons own the bottom of
-# the screen on a phone, and the speed readout owns the top centre.
-div = ('<div id="build-stamp" style="position:fixed;top:4px;left:4px;z-index:99999;'
-       'max-width:46vw;font:10px/1.35 ui-monospace,monospace;color:#fff;'
-       'background:rgba(0,0,0,.55);padding:2px 5px;border-radius:3px;'
-       'pointer-events:none;user-select:text;white-space:nowrap;overflow:hidden;'
-       'text-overflow:ellipsis">%s</div>'
-       % html.escape(stamp))
+stamp = 'A02-1 %s' % tag
+full = 'Tuktuk A02-1 | %s | %s' % (tag, when)
+# Top-left and short. The touch buttons own the bottom of a phone screen and the
+# speed readout owns the top centre, so the stamp stays inside the first ~100px
+# of the top-left corner and carries the full text in its tooltip and the title.
+div = ('<div id="build-stamp" title="%s" style="position:fixed;top:4px;left:4px;'
+       'z-index:99999;font:9px/1.3 ui-monospace,monospace;color:#fff;'
+       'background:rgba(0,0,0,.55);padding:1px 4px;border-radius:3px;'
+       'pointer-events:none;user-select:text;white-space:nowrap">%s</div>'
+       % (html.escape(full), html.escape(stamp)))
 text = path.read_text(encoding="utf-8")
 if 'id="build-stamp"' in text:
     raise SystemExit("build stamp already present")
@@ -112,7 +113,7 @@ else:
 if "<title>" in text:
     text = text.replace("<title>", "<title>%s - " % html.escape(tag), 1)
 path.write_text(text, encoding="utf-8")
-print("stamped:", stamp)
+print("stamped:", full)
 PY
 stamp_text="$(grep -o 'id="build-stamp"[^>]*>[^<]*' "$OUT_DIR/index.html" | head -1 | sed 's/.*>//')"
 [ -n "$stamp_text" ] || die "the build stamp was not written into index.html"
