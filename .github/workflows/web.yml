@@ -1,0 +1,53 @@
+name: Publish web build to GitHub Pages
+
+# A browser build of the same branch, so the game can be tried on a phone
+# without downloading and installing an APK. It is deliberately separate from
+# android.yml: this workflow only publishes the web page and never touches the
+# Android build, its preset or its artifact.
+
+on:
+  push:
+    branches:
+      - task/A02-1-collision-prototype
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: web-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Export the Godot web build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Export, stamp and verify the web build
+        env:
+          BUILD_TAG: ${{ github.sha }}
+          BUILD_TIME: ${{ github.event.repository.updated_at }}
+        run: bash scripts/ci_build_web.sh
+
+      - name: Upload the page
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
