@@ -509,6 +509,8 @@ func _evaluate_player_impact(
 	p_box: Dictionary,
 	delta: float
 ) -> void:
+	# Explicit anti-repeat guard: never emit while armed is false or cooldown is active,
+	# and require a rising edge of contact with prior separation/re-arm.
 	if not contact_now or _impact_contact_prev:
 		return
 	if not _impact_armed or _impact_cooldown_timer > 0.0:
@@ -529,9 +531,10 @@ func _evaluate_player_impact(
 	var denom: float = IMPACT_FULL_RELATIVE_CLOSING - IMPACT_MIN_RELATIVE_CLOSING
 	var strength: float = clampf((relative_closing - IMPACT_MIN_RELATIVE_CLOSING) / denom, 0.0, 1.0)
 
+	# Disarm immediately before emitting so re-entrant or same-contact frames cannot duplicate.
+	_impact_armed = false
 	_impact_count += 1
 	_impact_cooldown_timer = IMPACT_COOLDOWN
-	_impact_armed = false
 	_impact_low_closing_timer = 0.0
 
 	var local_dir: Vector3 = global_transform.basis.inverse() * to_rival_dir
@@ -547,6 +550,7 @@ func _evaluate_player_impact(
 		_player.call("apply_impact", strength, to_rival_dir)
 
 	impact_occurred.emit(strength, to_rival_dir)
+
 
 
 
@@ -613,6 +617,20 @@ func _advance_deterministic(delta: float, effective_speed: float, dropoff: Vecto
 	if _horizontal_distance(pos, dropoff) <= ARRIVAL_RADIUS:
 		_complete_arrival()
 
+func _is_player_behind_rival(
+	rival_pos: Vector3,
+	lane_dir: Vector3,
+	p_box: Dictionary,
+	touching: bool
+) -> bool:
+	if p_box.is_empty() or not touching:
+		return false
+	var p_center: Vector3 = p_box["center"] as Vector3
+	var to_rival := Vector3(rival_pos.x - p_center.x, 0.0, rival_pos.z - p_center.z)
+	if to_rival.length_squared() <= 0.000001:
+		return false
+	return to_rival.normalized().dot(lane_dir) > 0.5
+
 func _advance_with_physics_response(delta: float, effective_speed: float, dropoff: Vector3) -> void:
 	if _player == null or not is_instance_valid(_player):
 		_player = _resolve_player()
@@ -647,6 +665,7 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 	var pre_pen: float = _max_player_penetration(pos, rotation.y, p_boxes)
 	var pre_touching: bool = not p_boxes.is_empty() and pre_pen >= -CONTACT_TOLERANCE
 	var player_pushing_head_on: bool = _is_player_pushing_head_on(pos, lane_dir, player_step, delta, p_box, pre_touching, player_reported_head_on)
+	var player_behind_rival: bool = _is_player_behind_rival(pos, lane_dir, p_box, pre_touching)
 
 	var prev_pos: Vector3 = global_position
 	var hit_blocker: bool = pre_touching or player_reported_any
@@ -821,6 +840,8 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 		_register_collision()
 		if player_pushing_head_on:
 			_blocked_timer = 0.0
+		elif player_behind_rival and _dodge_timer <= 0.0:
+			_blocked_timer = 0.0
 		elif _dodge_timer > 0.0:
 			var stalled_retreat: bool = _dodge_retreating and absf(moved.z) < 0.01
 			var stalled_lateral: bool = not _dodge_retreating and _needs_lateral_clearance(new_pos) and absf(moved.x) < 0.01
@@ -853,6 +874,7 @@ func _advance_with_physics_response(delta: float, effective_speed: float, dropof
 	_advance_waypoint_if_reached(new_pos)
 	if _horizontal_distance(new_pos, dropoff) <= ARRIVAL_RADIUS:
 		_complete_arrival()
+
 
 
 

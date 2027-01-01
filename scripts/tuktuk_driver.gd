@@ -95,10 +95,14 @@ func apply_impact(strength: float, approach_dir: Vector3) -> void:
 		return
 	var current_env: float = _impact_envelope()
 	if clamped >= current_env:
-		var local_dir: Vector3 = global_transform.basis.inverse() * approach_dir
+		var horiz_dir := Vector3(approach_dir.x, 0.0, approach_dir.z)
+		if horiz_dir.length_squared() > 0.000001:
+			horiz_dir = horiz_dir.normalized()
+		var local_dir: Vector3 = global_transform.basis.inverse() * horiz_dir
 		_impact_roll_side = 1.0 if local_dir.x >= 0.0 else -1.0
 		_impact_strength = clamped
 		_impact_timer = IMPACT_DURATION
+
 
 func _physics_process(delta: float) -> void:
 	_update_steering(delta)
