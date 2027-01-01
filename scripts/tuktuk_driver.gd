@@ -44,6 +44,9 @@ const IMPACT_ROLL_DEG := 7.0            ## deg extra roll away from impact at fu
 const IMPACT_KNOCKBACK_SPEED := 2.2     ## m/s transient backward speed offset at full strength
 const IMPACT_MAX_PITCH_DEG := 12.0      ## deg clamp on combined visual pitch
 const IMPACT_MAX_ROLL_DEG := 20.0       ## deg clamp on combined visual roll
+const IMPACT_SPEED_LOSS := 3.5           ## m/s taken off speed outright at full strength
+const IMPACT_RECOVERY_TIME := 0.60       ## s window over which that lost speed may be rebuilt
+const IMPACT_RECOIL_IMPULSE := 1.4       ## m/s horizontal push on the root body at full strength
 
 @onready var body: Node3D = $Body
 @onready var front_wheel: Node3D = $Body/FrontWheel
@@ -65,6 +68,9 @@ var _impact_timer: float = 0.0
 var _impact_strength: float = 0.0
 var _impact_roll_side: float = 1.0
 var _impact_speed_offset: float = 0.0
+var _impact_push_dir := Vector3.ZERO
+var _impact_recovery_loss: float = 0.0
+var _impact_recovery_timer: float = 0.0
 
 func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
@@ -98,10 +104,21 @@ func apply_impact(strength: float, approach_dir: Vector3) -> void:
 		var horiz_dir := Vector3(approach_dir.x, 0.0, approach_dir.z)
 		if horiz_dir.length_squared() > 0.000001:
 			horiz_dir = horiz_dir.normalized()
+		else:
+			var fwd := Vector3(-global_transform.basis.z.x, 0.0, -global_transform.basis.z.z)
+			horiz_dir = fwd.normalized() if fwd.length_squared() > 0.000001 else Vector3.FORWARD
 		var local_dir: Vector3 = global_transform.basis.inverse() * horiz_dir
 		_impact_roll_side = 1.0 if local_dir.x >= 0.0 else -1.0
 		_impact_strength = clamped
 		_impact_timer = IMPACT_DURATION
+		_impact_push_dir = -horiz_dir
+		# The crash costs real speed, not just a visual dip, and the throttle
+		# may only rebuild it across IMPACT_RECOVERY_TIME.
+		var speed_loss: float = IMPACT_SPEED_LOSS * clamped
+		if speed > 0.0:
+			speed = maxf(0.0, speed - speed_loss)
+		_impact_recovery_loss = speed_loss
+		_impact_recovery_timer = IMPACT_RECOVERY_TIME
 
 
 func _physics_process(delta: float) -> void:
@@ -140,11 +157,21 @@ func _update_speed(delta: float) -> void:
 
 	speed = clampf(speed, -max_reverse_speed, max_speed)
 
+	# Latched penalty: while the recovery window runs, the throttle cannot push
+	# past the speed the crash left behind, and that ceiling climbs back to
+	# max_speed linearly until the window closes.
+	var deficit: float = _impact_recovery_deficit()
+	if deficit > 0.0 and speed > 0.0:
+		var allowed_max_speed: float = maxf(0.0, max_speed - deficit)
+		if speed > allowed_max_speed:
+			speed = allowed_max_speed
+
 	if _impact_timer > 0.0 and speed > 0.0:
 		var knockback: float = IMPACT_KNOCKBACK_SPEED * _impact_envelope()
 		_impact_speed_offset = -minf(knockback, speed)
 	else:
 		_impact_speed_offset = 0.0
+
 
 func _update_heading(delta: float) -> void:
 	var speed_for_steering := clampf(absf(speed) / steer_speed_full, 0.0, 1.0)
@@ -192,11 +219,18 @@ func _apply_motion(delta: float) -> void:
 	var effective_speed: float = speed if _impact_speed_offset == 0.0 else speed + _impact_speed_offset
 	velocity.x = forward.x * effective_speed
 	velocity.z = forward.z * effective_speed
+	# The recoil lives on the root body, so the camera that follows the root
+	# moves with it instead of playing a separate animation.
+	if _impact_timer > 0.0 and _impact_push_dir.length_squared() > 0.000001:
+		var recoil_speed: float = IMPACT_RECOIL_IMPULSE * _impact_envelope()
+		velocity.x += _impact_push_dir.x * recoil_speed
+		velocity.z += _impact_push_dir.z * recoil_speed
 	if is_on_floor():
 		velocity.y = -0.5
 	else:
 		velocity.y -= _gravity * delta
 	move_and_slide()
+
 
 func _impact_envelope() -> float:
 	if _impact_timer <= 0.0 or _impact_strength <= 0.0:
@@ -204,12 +238,35 @@ func _impact_envelope() -> float:
 	var ratio: float = clampf(_impact_timer / IMPACT_DURATION, 0.0, 1.0)
 	return ratio * ratio * _impact_strength
 
+## How much of the crash speed loss still applies. Linear from the full loss at
+## the moment of impact to exactly zero when IMPACT_RECOVERY_TIME runs out.
+func _impact_recovery_deficit() -> float:
+	if _impact_recovery_timer <= 0.0 or _impact_recovery_loss <= 0.0 or IMPACT_RECOVERY_TIME <= 0.0:
+		return 0.0
+	var ramp: float = clampf(_impact_recovery_timer / IMPACT_RECOVERY_TIME, 0.0, 1.0)
+	return _impact_recovery_loss * ramp
+
+## What the player is currently feeling from a hit, for the chase camera.
+func impact_reaction() -> Dictionary:
+	return {
+		"strength": _impact_strength if _impact_timer > 0.0 else 0.0,
+		"remaining": maxf(_impact_timer, 0.0),
+		"push_dir": _impact_push_dir,
+	}
+
+
 func _advance_impact(delta: float) -> void:
-	if _impact_timer <= 0.0:
-		return
-	_impact_timer = maxf(0.0, _impact_timer - maxf(delta, 0.0))
-	if _impact_timer == 0.0:
-		_impact_strength = 0.0
+	var step: float = maxf(delta, 0.0)
+	if _impact_timer > 0.0:
+		_impact_timer = maxf(0.0, _impact_timer - step)
+		if _impact_timer == 0.0:
+			_impact_strength = 0.0
+			_impact_push_dir = Vector3.ZERO
+	if _impact_recovery_timer > 0.0:
+		_impact_recovery_timer = maxf(0.0, _impact_recovery_timer - step)
+		if _impact_recovery_timer == 0.0:
+			_impact_recovery_loss = 0.0
+
 
 ## Current roll of the visual body, in degrees, for tests and HUD.
 func body_roll_degrees() -> float:
