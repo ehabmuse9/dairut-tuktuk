@@ -114,7 +114,9 @@ if "<title>" in text:
 path.write_text(text, encoding="utf-8")
 print("stamped:", stamp)
 PY
-grep -o 'build [0-9a-f]*' "$OUT_DIR/index.html" | head -1
+stamp_text="$(grep -o 'id="build-stamp"[^>]*>[^<]*' "$OUT_DIR/index.html" | head -1 | sed 's/.*>//')"
+[ -n "$stamp_text" ] || die "the build stamp was not written into index.html"
+echo "stamp in page: $stamp_text"
 
 # --------------------------------------------------------------- Verify -----
 log "Exported files"
