@@ -52,6 +52,7 @@ const PROXY_BOUNCE_SPEED := 4.0                 ## m/s reverse bounce on a genui
 const PROXY_THROTTLE_CUT_TIME := 0.25           ## s the throttle is ignored so the bounce survives
 const PROXY_BOUNCE_MIN_CLOSING := 2.0           ## m/s of motion into the surface before a bounce is justified
 const PROXY_BOUNCE_MIN_COS_ANGLE := 0.70710678  ## cos(45 deg): how far off head-on still counts as longitudinal
+const PROXY_REARM_CLEAR_FRAMES := 12            ## frames clear of the proxy before a new hit may bounce
 
 @onready var body: Node3D = $Body
 @onready var front_wheel: Node3D = $Body/FrontWheel
@@ -79,6 +80,7 @@ var _impact_recovery_timer: float = 0.0
 var _impact_recovery_floor_speed: float = 0.0
 var _proxy_throttle_cut_timer: float = 0.0
 var _proxy_contact_latched := false
+var _proxy_clear_frames: int = 0
 
 func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
@@ -161,6 +163,11 @@ func _update_speed(delta: float) -> void:
 	elif _brake:
 		if speed > 0.0:
 			speed = maxf(0.0, speed - brake_decel * delta)
+			_brake_hold = 0.0
+		elif _proxy_throttle_cut_timer > 0.0:
+			# Braking during the cut brings a bouncing vehicle to rest instead
+			# of pushing it further into reverse.
+			speed = move_toward(speed, 0.0, brake_decel * delta)
 			_brake_hold = 0.0
 		else:
 			# Holding brake at a standstill reverses slowly, so the driver can
@@ -256,51 +263,58 @@ func _apply_motion(delta: float) -> void:
 ## reversing never trigger it.
 func _respond_to_proxy_contact(forward: Vector3, commanded: Vector3) -> void:
 	var hit_proxy := false
+	var bounced := false
+	var flat_cmd := Vector3(commanded.x, 0.0, commanded.z)
+	var cmd_speed: float = flat_cmd.length()
 	for i: int in get_slide_collision_count():
-		var col: KinematicCollision3D = tuktuk_slide(i)
+		var col: KinematicCollision3D = get_slide_collision(i)
 		if col == null:
 			continue
-		var other: Object = col.get_collider()
-		if not (other is StaticBody3D) or not is_instance_valid(other):
-			continue
-		if (other as Node).name != "BlockerProxy":
-			continue   # gate 1: level geometry never bounces the player
-		hit_proxy = true
-		var n: Vector3 = col.get_normal()
-		n.y = 0.0
-		if n.length_squared() < 0.000001:
-			continue
-		n = n.normalized()
-		var into_surface: Vector3 = -n
-		var flat_cmd := Vector3(commanded.x, 0.0, commanded.z)
-		var cmd_speed: float = flat_cmd.length()
-		if cmd_speed <= 0.000001:
-			continue
-		var closing: float = flat_cmd.dot(into_surface)
-		var cos_angle: float = closing / cmd_speed
-		# gate 5: at most one bounce per continuous contact
-		# gate 4: only a player who is actually going forward
-		# gate 3: there has to be real motion into the surface
-		# gate 2: the contact has to be roughly head-on, not a scrape
-		if _proxy_contact_latched or speed <= 0.0:
-			continue
-		if closing < PROXY_BOUNCE_MIN_CLOSING or cos_angle < PROXY_BOUNCE_MIN_COS_ANGLE:
-			continue
-		_proxy_contact_latched = true
-		_proxy_throttle_cut_timer = PROXY_THROTTLE_CUT_TIME
-		# gate 6: the bounce is the player's own speed, inside the existing
-		# reverse clamp, so it survives the next frame's velocity rebuild.
-		speed = -minf(PROXY_BOUNCE_SPEED, max_reverse_speed)
-		velocity.x = forward.x * speed
-		velocity.z = forward.z * speed
-		break
-	if not hit_proxy:
-		# clear of the proxy: a later hit may bounce again
+		# One collision can carry several contacts; the proxy may not be the
+		# first one, so every contact has to be looked at.
+		for j: int in col.get_collision_count():
+			var other: Object = col.get_collider(j)
+			if not (other is StaticBody3D) or not is_instance_valid(other):
+				continue
+			if (other as Node).name != "BlockerProxy":
+				continue   # gate 1: level geometry never bounces the player
+			hit_proxy = true
+			if bounced or cmd_speed <= 0.000001:
+				continue
+			var n: Vector3 = col.get_normal(j)
+			n.y = 0.0
+			if n.length_squared() < 0.000001:
+				continue
+			n = n.normalized()
+			var into_surface: Vector3 = -n
+			var closing: float = flat_cmd.dot(into_surface)
+			var cos_angle: float = closing / cmd_speed
+			# gate 4: only a player who is actually going forward
+			if speed <= 0.0:
+				continue
+			# gate 3: real motion into the surface, gate 2: roughly head-on
+			if closing < PROXY_BOUNCE_MIN_CLOSING or cos_angle < PROXY_BOUNCE_MIN_COS_ANGLE:
+				continue
+			# gate 5: one bounce per contact
+			if _proxy_contact_latched:
+				continue
+			_proxy_contact_latched = true
+			_proxy_clear_frames = 0
+			_proxy_throttle_cut_timer = PROXY_THROTTLE_CUT_TIME
+			# gate 6: the bounce is the player's own speed, inside the existing
+			# reverse clamp, so it survives the next frame's velocity rebuild.
+			speed = -minf(PROXY_BOUNCE_SPEED, max_reverse_speed)
+			velocity.x = forward.x * speed
+			velocity.z = forward.z * speed
+			bounced = true
+	if hit_proxy:
+		_proxy_clear_frames = 0
+		return
+	# Re-arm only after the player has been clear of the proxy for a few frames,
+	# so one contact cannot produce a second bounce a frame later.
+	_proxy_clear_frames += 1
+	if _proxy_clear_frames >= PROXY_REARM_CLEAR_FRAMES:
 		_proxy_contact_latched = false
-
-func tuktuk_slide(i: int) -> KinematicCollision3D:
-	return get_slide_collision(i)
-
 
 func _impact_envelope() -> float:
 	if _impact_timer <= 0.0 or _impact_strength <= 0.0:
